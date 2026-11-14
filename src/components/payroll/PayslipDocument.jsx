@@ -142,14 +142,34 @@ const PRINT_STYLES_CSS = `
       print-color-adjust: exact !important;
     }
     .payslip-table-highlight {
-      background: #e0f2fe !important;
-      background-color: #e0f2fe !important;
+      background: rgba(224, 242, 254, 0.88) !important;
+      background-color: rgba(224, 242, 254, 0.88) !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .payslip-table-row {
+      background-color: rgba(255, 255, 255, 0.78) !important;
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
     }
     .payslip-table-alt {
-      background: #f8fafc !important;
-      background-color: #f8fafc !important;
+      background: rgba(248, 250, 252, 0.78) !important;
+      background-color: rgba(248, 250, 252, 0.78) !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .payslip-watermark {
+      display: block !important;
+      position: absolute !important;
+      top: 54% !important;
+      left: 50% !important;
+      transform: translate(-50%, -50%) !important;
+      width: 340px !important;
+      height: 340px !important;
+      object-fit: contain !important;
+      opacity: 0.14 !important;
+      z-index: 0 !important;
+      pointer-events: none !important;
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
     }
@@ -223,11 +243,11 @@ const DataRow = ({ label, value, highlight = false, isFormula = false }) => (
   <TableRow
     className={highlight ? 'payslip-table-highlight' : 'payslip-table-row'}
     sx={{
-      backgroundColor: highlight ? `${BG_HIGHLIGHT} !important` : '#ffffff',
+      backgroundColor: highlight ? 'rgba(224, 242, 254, 0.88) !important' : 'rgba(255, 255, 255, 0.78)',
       WebkitPrintColorAdjust: 'exact',
       printColorAdjust: 'exact',
       '&:nth-of-type(even)': {
-        backgroundColor: highlight ? `${BG_HIGHLIGHT} !important` : '#f8fafc',
+        backgroundColor: highlight ? 'rgba(224, 242, 254, 0.88) !important' : 'rgba(248, 250, 252, 0.78)',
       },
     }}
   >
@@ -289,7 +309,12 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
   // 1. Dynamic Company Details
   const companyName = data.company_name || company.company_name || 'Attendify';
   const companyTagline = data.tagline || data.company_tagline || company.tagline || '';
-  const companyLogo = data.logo_url || data.logo || company.logo_url || company.logo || '/favicon.ico';
+  const companyLogo = data.logo_url || data.logo || company.logo_url || company.logo || '/logo.png';
+  const watermarkLogo =
+    data.watermark_url ||
+    company.watermark_url ||
+    (companyLogo && !companyLogo.endsWith('.ico') ? companyLogo : '/logo-watermark.png') ||
+    '/logo-watermark.png';
   const companyWebsite = data.website || company.website || '';
   const companyEmail = data.company_email || data.email || company.email || '';
   const companyPhone = data.phone || data.tel_no || company.phone || company.tel_no || '';
@@ -499,17 +524,18 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
         {/* ── Subtle Dynamic Background Watermark (Centered, Non-distorted) ── */}
         <Box
           component="img"
-          src={companyLogo}
+          src={watermarkLogo}
           alt="Watermark"
+          className="payslip-watermark"
           sx={{
             position: 'absolute',
-            top: '52%',
+            top: '54%',
             left: '50%',
             transform: 'translate(-50%, -50%)',
-            width: 300,
-            height: 300,
+            width: { xs: 280, sm: 340 },
+            height: { xs: 280, sm: 340 },
             objectFit: 'contain',
-            opacity: 0.05,
+            opacity: 0.14,
             pointerEvents: 'none',
             zIndex: 0,
             userSelect: 'none',
