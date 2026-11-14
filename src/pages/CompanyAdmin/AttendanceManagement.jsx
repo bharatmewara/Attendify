@@ -47,11 +47,15 @@ import {
   AccessTime,
   Schedule,
   EventBusy,
+  Work,
+  WarningAmber,
 } from '@mui/icons-material';
 import { apiRequest } from '../../lib/api';
 import { exportRowsToCsv } from '../../utils/fileExports';
 import NetworkPolicyManager from '../app/NetworkPolicyManager';
 import { useAuth } from '../../context/AuthContext';
+import { formatDuration } from '../../utils/durationFormatter';
+import { formatDateKey, formatDisplayTime, toDateKey } from '../../utils/dateUtils';
 
 export default function AttendanceManagement() {
   const { user } = useAuth();
@@ -136,9 +140,11 @@ export default function AttendanceManagement() {
     () => [
       { label: 'Present', value: summary?.present_count || 0, color: '#15803D' },
       { label: 'Absent', value: summary?.absent_count || 0, color: '#DC2626' },
+      { label: 'Half Day', value: summary?.half_day_count || 0, color: '#EA580C' },
       { label: 'On Leave', value: summary?.leave_count || 0, color: '#D97706' },
-      { label: 'Late Count', value: summary?.late_count || 0, color: '#EA580C' },
-      { label: 'Attendance Rate', value: `${summary?.attendance_percentage ?? 0}%`, color: '#2563EB' },
+      { label: 'On Duty', value: summary?.od_count || summary?.on_duty_count || 0, color: '#2563EB' },
+      { label: 'Late Count', value: summary?.late_count || 0, color: '#C2410C' },
+      { label: 'Attendance Rate', value: `${summary?.attendance_percentage ?? 0}%`, color: '#4F46E5' },
     ],
     [summary],
   );
@@ -160,18 +166,26 @@ export default function AttendanceManagement() {
             {record.first_name} {record.last_name} ({record.employee_code || record.employee_id})
           </Typography>
           <Typography variant="subtitle2" sx={{ mt: 2, mb: 1 }}>Date</Typography>
-          <Typography>{new Date(record.work_date).toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' })}</Typography>
+          <Typography>{formatDateKey(record.work_date, { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' })}</Typography>
           <Typography variant="subtitle2" sx={{ mt: 2, mb: 1 }}>Status</Typography>
           <Chip
-            label={String(record.status).toUpperCase()}
+            label={record.status === 'on_duty' ? 'ON DUTY' : record.hl_applied ? 'HALF DAY (HL APPLIED)' : String(record.status).toUpperCase()}
             size="small"
             color={
+              record.status === 'on_duty' ? 'primary' :
+              record.hl_applied ? 'warning' :
               record.status === 'present' ? 'success' :
               record.status === 'absent' ? 'error' :
               record.status === 'half_day' ? 'info' :
               record.status === 'on_leave' ? 'warning' : 'default'
             }
+            sx={record.status === 'on_duty' ? { fontWeight: 700, bgcolor: '#2563eb', color: '#fff' } : {}}
           />
+          {record.hl_applied && (
+            <Typography variant="caption" sx={{ color: '#ea580c', fontWeight: 600, display: 'block', mt: 0.5 }}>
+              HL applied due to late punch past threshold
+            </Typography>
+          )}
         </Box>
       );
     }
@@ -182,7 +196,7 @@ export default function AttendanceManagement() {
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
               <Typography variant="subtitle2" color="text.secondary">Punch In</Typography>
               <Typography fontWeight={600}>
-                {record.punch_in_time ? new Date(record.punch_in_time).toLocaleTimeString('en-IN') : '—'}
+                {formatDisplayTime(record.punch_in_time)}
               </Typography>
             </Paper>
           </Grid>
@@ -190,14 +204,16 @@ export default function AttendanceManagement() {
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
               <Typography variant="subtitle2" color="text.secondary">Punch Out</Typography>
               <Typography fontWeight={600}>
-                {record.punch_out_time ? new Date(record.punch_out_time).toLocaleTimeString('en-IN') : '—'}
+                {formatDisplayTime(record.punch_out_time)}
               </Typography>
             </Paper>
           </Grid>
           <Grid item xs={12} sm={6}>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
               <Typography variant="subtitle2" color="text.secondary">Total Hours</Typography>
-              <Typography fontWeight={600}>{record.total_hours ? `${record.total_hours} hrs` : '—'}</Typography>
+              <Typography fontWeight={600}>
+                {formatDuration(record.total_hours, { punchIn: record.punch_in_time, punchOut: record.punch_out_time })}
+              </Typography>
             </Paper>
           </Grid>
           <Grid item xs={12} sm={6}>
@@ -214,7 +230,9 @@ export default function AttendanceManagement() {
     return (
       <Box>
         <Typography variant="subtitle2">Compliance & Work Ratio</Typography>
-        <Typography sx={{ mt: 1 }}>Logged Hours: {record.total_hours ? `${record.total_hours} hrs` : '—'}</Typography>
+        <Typography sx={{ mt: 1 }}>
+          Logged Hours: {formatDuration(record.total_hours, { punchIn: record.punch_in_time, punchOut: record.punch_out_time })}
+        </Typography>
         <Typography sx={{ mt: 1 }}>
           Punch Status: {record.punch_in_time && record.punch_out_time ? 'Complete' : record.punch_in_time ? 'Punched In (Active)' : 'Missing Punch'}
         </Typography>
@@ -237,7 +255,7 @@ export default function AttendanceManagement() {
         { label: 'Date', value: (row) => new Date(row.work_date).toLocaleDateString('en-IN') },
         { label: 'Punch In', value: (row) => (row.punch_in_time ? new Date(row.punch_in_time).toLocaleTimeString('en-IN') : '—') },
         { label: 'Punch Out', value: (row) => (row.punch_out_time ? new Date(row.punch_out_time).toLocaleTimeString('en-IN') : '—') },
-        { label: 'Hours', value: 'total_hours' },
+        { label: 'Hours', value: (row) => formatDuration(row.total_hours, { punchIn: row.punch_in_time, punchOut: row.punch_out_time }) },
         { label: 'Late Minutes', value: 'late_minutes' },
         { label: 'Status', value: 'status' },
       ],
@@ -274,10 +292,10 @@ export default function AttendanceManagement() {
       </Snackbar>
 
       {/* Summary KPI Cards */}
-      <Grid container spacing={2} sx={{ mb: 3 }}>
+      <Grid container spacing={2} columns={{ xs: 2, sm: 4, md: 7 }} sx={{ mb: 3 }}>
         {summaryCards.map((card) => (
-          <Grid item xs={6} sm={4} md={2.4} key={card.label}>
-            <Card sx={{ borderRadius: 3, border: '1px solid #E2E8F0', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
+          <Grid item xs={1} key={card.label}>
+            <Card sx={{ borderRadius: 3, border: '1px solid #E2E8F0', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', height: '100%' }}>
               <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
                 <Typography variant="caption" color="text.secondary" fontWeight={600}>
                   {card.label}
@@ -447,7 +465,7 @@ export default function AttendanceManagement() {
                   <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }} justifyContent="space-between" sx={{ width: '100%', pr: 1 }}>
                     <Stack direction="row" spacing={1.5} alignItems="center">
                       <Typography variant="subtitle1" fontWeight={700}>
-                        {new Date(dayGroup.date + 'T00:00:00').toLocaleDateString('en-IN', {
+                        {formatDateKey(dayGroup.date, {
                           weekday: 'short',
                           year: 'numeric',
                           month: 'short',
@@ -495,12 +513,32 @@ export default function AttendanceManagement() {
                           sx={{ fontWeight: 600 }}
                         />
                       )}
+                      {counts.on_duty > 0 && (
+                        <Chip
+                          icon={<Work fontSize="small" />}
+                          label={`On Duty: ${counts.on_duty}`}
+                          size="small"
+                          color="primary"
+                          variant="outlined"
+                          sx={{ fontWeight: 600 }}
+                        />
+                      )}
                       {counts.on_leave > 0 && (
                         <Chip
                           icon={<EventBusy fontSize="small" />}
                           label={`Leave: ${counts.on_leave}`}
                           size="small"
                           color="secondary"
+                          variant="outlined"
+                          sx={{ fontWeight: 600 }}
+                        />
+                      )}
+                      {counts.missing_punch > 0 && (
+                        <Chip
+                          icon={<WarningAmber fontSize="small" />}
+                          label={`Missing: ${counts.missing_punch}`}
+                          size="small"
+                          color="error"
                           variant="outlined"
                           sx={{ fontWeight: 600 }}
                         />
@@ -546,21 +584,29 @@ export default function AttendanceManagement() {
                               <Typography variant="body2">{record.department_name || 'General'}</Typography>
                               <Typography variant="caption" color="text.secondary">{record.designation_name || 'Staff'}</Typography>
                             </TableCell>
-                            <TableCell>{record.punch_in_time ? new Date(record.punch_in_time).toLocaleTimeString('en-IN') : '—'}</TableCell>
-                            <TableCell>{record.punch_out_time ? new Date(record.punch_out_time).toLocaleTimeString('en-IN') : '—'}</TableCell>
-                            <TableCell>{record.total_hours ? `${record.total_hours} hrs` : '—'}</TableCell>
+                            <TableCell>{formatDisplayTime(record.punch_in_time)}</TableCell>
+                            <TableCell>{formatDisplayTime(record.punch_out_time)}</TableCell>
+                            <TableCell>
+                              {formatDuration(record.total_hours, { punchIn: record.punch_in_time, punchOut: record.punch_out_time })}
+                            </TableCell>
                             <TableCell sx={{ color: Number(record.late_minutes) > 0 ? 'error.main' : 'inherit' }}>
                               {record.late_minutes || 0}
                             </TableCell>
                             <TableCell>
                               <Chip
-                                label={record.status}
+                                label={record.status === 'on_duty' ? 'ON DUTY' : record.hl_applied ? 'HALF DAY (HL)' : (record.status ? String(record.status).toUpperCase() : 'UNKNOWN')}
                                 size="small"
                                 color={
+                                  record.status === 'on_duty' ? 'primary' :
+                                  record.hl_applied ? 'warning' :
                                   record.status === 'present' ? 'success' :
                                   record.status === 'absent' ? 'error' :
                                   record.status === 'half_day' ? 'info' :
                                   record.status === 'on_leave' ? 'warning' : 'default'
+                                }
+                                sx={
+                                  record.status === 'on_duty' ? { fontWeight: 700, bgcolor: '#2563eb', color: '#fff' } :
+                                  record.hl_applied ? { fontWeight: 700, bgcolor: '#ea580c', color: '#fff' } : {}
                                 }
                               />
                             </TableCell>
@@ -619,22 +665,30 @@ export default function AttendanceManagement() {
                           {record.employee_code || `EMP-${record.employee_id}`}
                         </Typography>
                       </TableCell>
-                      <TableCell>{new Date(record.work_date).toLocaleDateString('en-IN')}</TableCell>
-                      <TableCell>{record.punch_in_time ? new Date(record.punch_in_time).toLocaleTimeString('en-IN') : '—'}</TableCell>
-                      <TableCell>{record.punch_out_time ? new Date(record.punch_out_time).toLocaleTimeString('en-IN') : '—'}</TableCell>
-                      <TableCell>{record.total_hours ? `${record.total_hours} hrs` : '—'}</TableCell>
+                      <TableCell>{formatDateKey(record.work_date, { day: '2-digit', month: 'short', year: 'numeric' })}</TableCell>
+                      <TableCell>{formatDisplayTime(record.punch_in_time)}</TableCell>
+                      <TableCell>{formatDisplayTime(record.punch_out_time)}</TableCell>
+                      <TableCell>
+                        {formatDuration(record.total_hours, { punchIn: record.punch_in_time, punchOut: record.punch_out_time })}
+                      </TableCell>
                       <TableCell sx={{ color: Number(record.late_minutes) > 0 ? 'error.main' : 'inherit' }}>
                         {record.late_minutes || 0}
                       </TableCell>
                       <TableCell>
                         <Chip
-                          label={record.status}
+                          label={record.status === 'on_duty' ? 'ON DUTY' : record.hl_applied ? 'HALF DAY (HL)' : (record.status ? String(record.status).toUpperCase() : 'UNKNOWN')}
                           size="small"
                           color={
+                            record.status === 'on_duty' ? 'primary' :
+                            record.hl_applied ? 'warning' :
                             record.status === 'present' ? 'success' :
                             record.status === 'absent' ? 'error' :
                             record.status === 'half_day' ? 'info' :
                             record.status === 'on_leave' ? 'warning' : 'default'
+                          }
+                          sx={
+                            record.status === 'on_duty' ? { fontWeight: 700, bgcolor: '#2563eb', color: '#fff' } :
+                            record.hl_applied ? { fontWeight: 700, bgcolor: '#ea580c', color: '#fff' } : {}
                           }
                         />
                       </TableCell>

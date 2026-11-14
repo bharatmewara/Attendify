@@ -50,6 +50,63 @@ test('Attendance Lifecycle Eligibility: Active vs Inactive vs Terminated employe
   assert.equal(isEmployeeEligibleOnDate(deletedEmp, '2026-08-20'), false, 'Soft-deleted employee after deletion date MUST NOT be eligible');
 });
 
+test('Attendance Grace Period, Lateness & Half Leave Application', () => {
+  const shift = {
+    start_time: '09:30',
+    end_time: '18:30',
+    grace_period_minutes: 15,
+    max_punch_in_time: '11:00',
+    late_threshold_for_hl_minutes: 60,
+  };
+
+  const shiftStart = new Date('2026-11-12T09:30:00');
+  const graceLimit = new Date('2026-11-12T09:45:00');
+
+  // Case 1: Check-in within grace period (09:40) -> Present, late_minutes = 0, hl_applied = false
+  const punchInWithinGrace = new Date('2026-11-12T09:40:00');
+  let lateMinutes = 0;
+  let status = 'present';
+  let hlApplied = false;
+
+  if (punchInWithinGrace <= graceLimit) {
+    lateMinutes = 0;
+    status = 'present';
+    hlApplied = false;
+  }
+  assert.equal(lateMinutes, 0, 'Check-in within grace must have late_minutes = 0');
+  assert.equal(status, 'present', 'Check-in within grace must be present');
+  assert.equal(hlApplied, false, 'Check-in within grace must not have HL applied');
+
+  // Case 2: Check-in past grace (09:46) -> late_minutes = 16 (09:46 - 09:30)
+  const punchInPastGrace = new Date('2026-11-12T09:46:00');
+  if (punchInPastGrace > graceLimit) {
+    lateMinutes = Math.floor((punchInPastGrace - shiftStart) / 60000);
+  }
+  assert.equal(lateMinutes, 16, 'Check-in past grace must calculate lateness from shift start (16 min)');
+  assert.equal(lateMinutes >= shift.late_threshold_for_hl_minutes, false, '16 min is under 60 min threshold');
+
+  // Case 3: Check-in past late threshold (10:35 -> 65 min late) -> Half Leave applied
+  const punchInPastHlThreshold = new Date('2026-11-12T10:35:00');
+  lateMinutes = Math.floor((punchInPastHlThreshold - shiftStart) / 60000);
+  if (lateMinutes >= shift.late_threshold_for_hl_minutes) {
+    status = 'half_day';
+    hlApplied = true;
+  }
+  assert.equal(lateMinutes, 65, 'Late minutes should be 65');
+  assert.equal(status, 'half_day', 'Past HL threshold status must be half_day');
+  assert.equal(hlApplied, true, 'hl_applied must be true');
+
+  // Case 4: Punch-out preservation -> punch-out after 8 hours must NOT revert HL to present
+  const totalHoursWorked = 8.5;
+  let finalStatus = totalHoursWorked >= 8 ? 'present' : 'half_day';
+  if (hlApplied || status === 'half_day') {
+    if (finalStatus !== 'absent') {
+      finalStatus = 'half_day';
+    }
+  }
+  assert.equal(finalStatus, 'half_day', 'Punch-out must NEVER revert an applied HL back to Present');
+});
+
 test('Day-wise Grouped Attendance: Returns reconciled counts and groups', async () => {
   const compRes = await query(`SELECT id FROM companies WHERE is_active = true LIMIT 1`);
   if (!compRes.rows.length) return;

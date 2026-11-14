@@ -168,8 +168,9 @@ export default function EmployeePerformance() {
                 <Chip label={`Clients: ${Number(summary?.clients_total || 0)}`} />
                 <Chip label={`New: ${Number(summary?.new_count || 0)}`} />
                 <Chip label={`Renew: ${Number(summary?.renew_count || 0)}`} />
-                <Chip color="primary" label={`Sales: ${salesTotal.toLocaleString()}`} />
-                <Chip color="success" label={`Incentives: ${Number(summary?.incentives_total || 0).toFixed(2)}`} />
+                <Chip color="primary" label={`Sales (Contribution): ₹${salesTotal.toLocaleString()}`} />
+                <Chip variant="outlined" color="primary" label={`Gross Volume: ₹${Number(summary?.transaction_amount_total || summary?.sales_gross_total || 0).toLocaleString()}`} />
+                <Chip color="success" label={`Incentives: ₹${Number(summary?.incentives_total || 0).toFixed(2)}`} />
                 <Chip variant="outlined" label={`SMS: ${Number(summary?.sms_total || 0).toLocaleString()}`} />
               </Stack>
 
@@ -177,9 +178,9 @@ export default function EmployeePerformance() {
 
               <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ xs: 'stretch', md: 'center' }}>
                 <Typography fontWeight={800}>Target:</Typography>
-                <Typography>{target ? target.toLocaleString() : 'Not set'}</Typography>
+                <Typography>{target ? `₹${target.toLocaleString()}` : 'Not set'}</Typography>
                 {progressPct !== null ? <Chip label={`Progress: ${progressPct}%`} /> : null}
-                {targetLeft !== null ? <Chip variant="outlined" label={`Left: ${targetLeft.toLocaleString()}`} /> : null}
+                {targetLeft !== null ? <Chip variant="outlined" label={`Left: ₹${targetLeft.toLocaleString()}`} /> : null}
                 <Typography color="text.secondary">{motivationalMessage({ target, salesTotal })}</Typography>
               </Stack>
             </Stack>
@@ -193,20 +194,26 @@ export default function EmployeePerformance() {
               <Table size="small">
                 <TableHead>
                   <TableRow>
-                    <TableCell>Payment Mode</TableCell>
-                    <TableCell>Total</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Payment Mode</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>Gross Volume (₹)</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>Sales Contribution (₹)</TableCell>
+                    <TableCell align="center" sx={{ fontWeight: 700 }}>Transactions</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
                   {(data?.payment_breakdown || []).map((row) => (
                     <TableRow key={row.payment_mode}>
-                      <TableCell>{row.payment_mode}</TableCell>
-                      <TableCell>{Number(row.total || 0).toLocaleString()}</TableCell>
+                      <TableCell sx={{ fontWeight: 600 }}>{row.payment_mode}</TableCell>
+                      <TableCell align="right">₹{Number(row.transaction_total || row.total || 0).toLocaleString()}</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 600, color: 'primary.main' }}>
+                        ₹{Number(row.sales_contribution || 0).toLocaleString()}
+                      </TableCell>
+                      <TableCell align="center">{row.count ?? '—'}</TableCell>
                     </TableRow>
                   ))}
                   {(data?.payment_breakdown || []).length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={2}>
+                      <TableCell colSpan={4}>
                         <Typography variant="body2" color="text.secondary">No payment data for this month.</Typography>
                       </TableCell>
                     </TableRow>
@@ -223,14 +230,16 @@ export default function EmployeePerformance() {
             <TableContainer component={Paper} variant="outlined">
               <Table size="small" sx={{ minWidth: 1600 }}>
                 <TableHead>
-                  <TableRow>
+                  <TableRow sx={{ '& th': { fontWeight: 700 } }}>
                     <TableCell>Client</TableCell>
                     <TableCell>Product</TableCell>
                     <TableCell>Type</TableCell>
                     <TableCell>Payment</TableCell>
                     <TableCell>SMS Qty</TableCell>
-                    <TableCell>Price</TableCell>
-                    <TableCell>Incentive</TableCell>
+                    <TableCell align="right">Gross Price (₹)</TableCell>
+                    <TableCell align="center">Rule %</TableCell>
+                    <TableCell align="right">Sales Contribution (₹)</TableCell>
+                    <TableCell align="right">Incentive (₹)</TableCell>
                     <TableCell>Mobile</TableCell>
                     <TableCell>Email</TableCell>
                     <TableCell>Location</TableCell>
@@ -242,13 +251,26 @@ export default function EmployeePerformance() {
                 <TableBody>
                   {(data?.details || []).map((row) => (
                     <TableRow key={row.id}>
-                      <TableCell sx={{ maxWidth: 240, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.client_name || '—'}</TableCell>
+                      <TableCell sx={{ maxWidth: 240, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: 600 }}>{row.client_name || '—'}</TableCell>
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>{row.product_name || '—'}</TableCell>
                       <TableCell>{String(row.package_type || '').toLowerCase() === 'renew' ? 'Renew' : 'New'}</TableCell>
                       <TableCell>{row.payment_mode || 'N/A'}</TableCell>
                       <TableCell>{row.sms_quantity ?? '—'}</TableCell>
-                      <TableCell>{Number(row.price || 0).toLocaleString()}</TableCell>
-                      <TableCell>{Number(row.incentive_amount || 0).toFixed(2)}</TableCell>
+                      <TableCell align="right">₹{Number(row.price_gross || row.price || 0).toLocaleString()}</TableCell>
+                      <TableCell align="center">
+                        <Chip
+                          size="small"
+                          label={row.rule_percentage ? `${row.rule_percentage}%` : '0%'}
+                          color={row.rule_percentage ? 'primary' : 'default'}
+                          variant="outlined"
+                        />
+                      </TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, color: 'primary.main' }}>
+                        ₹{Number(row.sales_contribution !== undefined ? row.sales_contribution : row.price || 0).toLocaleString()}
+                      </TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 600, color: 'success.main' }}>
+                        ₹{Number(row.incentive_amount || 0).toFixed(2)}
+                      </TableCell>
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         {row.client_mobile_1 || row.clientMobile1 || row.client_mobile1 || row.client_mobile_2 || row.clientMobile2 || row.client_mobile2
                           ? `${row.client_mobile_1 || row.clientMobile1 || row.client_mobile1 || ''}${(row.client_mobile_2 || row.clientMobile2 || row.client_mobile2) ? `, ${row.client_mobile_2 || row.clientMobile2 || row.client_mobile2}` : ''}`
@@ -263,7 +285,7 @@ export default function EmployeePerformance() {
                   ))}
                   {(data?.details || []).length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={13}>
+                      <TableCell colSpan={15}>
                         <Typography variant="body2" color="text.secondary">No approved sales found for this month.</Typography>
                       </TableCell>
                     </TableRow>
@@ -319,8 +341,11 @@ export default function EmployeePerformance() {
                         <Stack direction="row" spacing={1} flexWrap="wrap">
                           <Chip label={`Clients: ${Number(g.summary?.clients_total || 0)}`} />
                           <Chip label={`SMS: ${Number(g.summary?.sms_total || 0).toLocaleString()}`} variant="outlined" />
-                          <Chip label={`Sales: ${Number(g.summary?.sales_total || 0).toLocaleString()}`} color="primary" />
-                          <Chip label={`Incentives: ${Number(g.summary?.incentives_total || 0).toFixed(2)}`} color="success" />
+                          <Chip label={`Sales (Contribution): ₹${Number(g.summary?.sales_total || 0).toLocaleString()}`} color="primary" />
+                          {g.summary?.transaction_amount_total ? (
+                            <Chip label={`Gross: ₹${Number(g.summary.transaction_amount_total).toLocaleString()}`} variant="outlined" />
+                          ) : null}
+                          <Chip label={`Incentives: ₹${Number(g.summary?.incentives_total || 0).toFixed(2)}`} color="success" />
                         </Stack>
                       </Stack>
                     </Box>
@@ -328,14 +353,16 @@ export default function EmployeePerformance() {
                     <TableContainer component={Paper} elevation={0}>
                       <Table size="small" sx={{ minWidth: 1600 }}>
                         <TableHead>
-                          <TableRow>
+                          <TableRow sx={{ '& th': { fontWeight: 700 } }}>
                             <TableCell>Client</TableCell>
                             <TableCell>Product</TableCell>
                             <TableCell>Type</TableCell>
                             <TableCell>Payment</TableCell>
                             <TableCell>SMS Qty</TableCell>
-                            <TableCell>Price</TableCell>
-                            <TableCell>Incentive</TableCell>
+                            <TableCell align="right">Gross Price (₹)</TableCell>
+                            <TableCell align="center">Rule %</TableCell>
+                            <TableCell align="right">Sales Contribution (₹)</TableCell>
+                            <TableCell align="right">Incentive (₹)</TableCell>
                             <TableCell>Mobile</TableCell>
                             <TableCell>Email</TableCell>
                             <TableCell>Location</TableCell>
@@ -347,13 +374,26 @@ export default function EmployeePerformance() {
                         <TableBody>
                           {(g.details || []).map((row) => (
                             <TableRow key={row.id}>
-                              <TableCell sx={{ maxWidth: 240, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.client_name || '—'}</TableCell>
+                              <TableCell sx={{ maxWidth: 240, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: 600 }}>{row.client_name || '—'}</TableCell>
                               <TableCell sx={{ whiteSpace: 'nowrap' }}>{row.product_name || '—'}</TableCell>
                               <TableCell>{String(row.package_type || '').toLowerCase() === 'renew' ? 'Renew' : 'New'}</TableCell>
                               <TableCell>{row.payment_mode || 'N/A'}</TableCell>
                               <TableCell>{row.sms_quantity ?? '—'}</TableCell>
-                              <TableCell>{Number(row.price || 0).toLocaleString()}</TableCell>
-                              <TableCell>{Number(row.incentive_amount || 0).toFixed(2)}</TableCell>
+                              <TableCell align="right">₹{Number(row.price_gross || row.price || 0).toLocaleString()}</TableCell>
+                              <TableCell align="center">
+                                <Chip
+                                  size="small"
+                                  label={row.rule_percentage ? `${row.rule_percentage}%` : '0%'}
+                                  color={row.rule_percentage ? 'primary' : 'default'}
+                                  variant="outlined"
+                                />
+                              </TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 700, color: 'primary.main' }}>
+                                ₹{Number(row.sales_contribution !== undefined ? row.sales_contribution : row.price || 0).toLocaleString()}
+                              </TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 600, color: 'success.main' }}>
+                                ₹{Number(row.incentive_amount || 0).toFixed(2)}
+                              </TableCell>
                               <TableCell sx={{ whiteSpace: 'nowrap' }}>
                                 {row.client_mobile_1 || row.client_mobile_2
                                   ? `${row.client_mobile_1 || ''}${row.client_mobile_2 ? `, ${row.client_mobile_2}` : ''}`
@@ -368,7 +408,7 @@ export default function EmployeePerformance() {
                           ))}
                           {(g.details || []).length === 0 ? (
                             <TableRow>
-                              <TableCell colSpan={13}>
+                              <TableCell colSpan={15}>
                                 <Typography variant="body2" color="text.secondary">No records.</Typography>
                               </TableCell>
                             </TableRow>

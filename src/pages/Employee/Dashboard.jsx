@@ -24,9 +24,11 @@ import {
   TextField,
   MenuItem
 } from '@mui/material';
-import { ArrowForward, Bolt, EventAvailable, TrendingUp } from '@mui/icons-material';
+import { ArrowForward, Bolt, EventAvailable, TrendingUp, AccessTime, Schedule, WarningAmber, Work } from '@mui/icons-material';
 import { apiRequest } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
+import { formatDuration } from '../../utils/durationFormatter';
+import { formatDateKey, formatDisplayTime } from '../../utils/dateUtils';
 
 const shellCardSx = {
   borderRadius: 3,
@@ -46,6 +48,7 @@ export default function EmployeeDashboard() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [todayAttendance, setTodayAttendance] = useState(null);
+  const [recentAttendance, setRecentAttendance] = useState([]);
   const [leaveBalance, setLeaveBalance] = useState([]);
   const [upcomingHolidays, setUpcomingHolidays] = useState([]);
   const [nearHoliday, setNearHoliday] = useState(null);
@@ -114,12 +117,14 @@ export default function EmployeeDashboard() {
     }
     const loadData = async () => {
       try {
-        const [attendanceData, balanceData] = await Promise.all([
+        const [attendanceData, balanceData, attendanceRecords] = await Promise.all([
           fetchTodayAttendance(),
           apiRequest('/leave/balance'),
+          apiRequest('/attendance/records').catch(() => []),
         ]);
         setTodayAttendance(attendanceData);
         setLeaveBalance(balanceData);
+        setRecentAttendance(Array.isArray(attendanceRecords) ? attendanceRecords.slice(0, 7) : []);
         const year = new Date().getFullYear();
         const holidays = await apiRequest(`/holidays?year=${year}`);
         const now = new Date();
@@ -276,22 +281,26 @@ export default function EmployeeDashboard() {
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={3} justifyContent="center" sx={{ mb: 3 }}>
           <Paper sx={{ p: 3, minWidth: 200, borderRadius: 3, bgcolor: todayAttendance?.punch_in_time ? 'grey.100' : 'success.50' }}>
             <Typography variant="h6" sx={{ mb: 1 }}>Punch In</Typography>
-            <Typography sx={{ mb: 2 }}>{todayAttendance?.punch_in_time ? new Date(todayAttendance.punch_in_time).toLocaleTimeString() : 'Pending'}</Typography>
+            <Typography sx={{ mb: 2, fontWeight: 700 }}>{todayAttendance?.punch_in_time ? formatDisplayTime(todayAttendance.punch_in_time) : 'Pending'}</Typography>
             <Button fullWidth variant="contained" color="success" disabled={todayAttendance?.is_punch_allowed === false || Boolean(todayAttendance?.punch_in_time)} onClick={handlePunchIn}>
               Punch In Now
             </Button>
           </Paper>
           <Paper sx={{ p: 3, minWidth: 200, borderRadius: 3, bgcolor: todayAttendance?.punch_out_time ? 'grey.100' : 'error.50' }}>
             <Typography variant="h6" sx={{ mb: 1 }}>Punch Out</Typography>
-            <Typography sx={{ mb: 2 }}>{todayAttendance?.punch_out_time ? new Date(todayAttendance.punch_out_time).toLocaleTimeString() : 'Pending'}</Typography>
+            <Typography sx={{ mb: 2, fontWeight: 700 }}>{todayAttendance?.punch_out_time ? formatDisplayTime(todayAttendance.punch_out_time) : 'Pending'}</Typography>
             <Button fullWidth variant="contained" color="error" disabled={todayAttendance?.is_punch_allowed === false || !todayAttendance?.punch_in_time || Boolean(todayAttendance?.punch_out_time)} onClick={handlePunchOut}>
               Punch Out Now
             </Button>
           </Paper>
           <Paper sx={{ p: 3, minWidth: 200, borderRadius: 3, bgcolor: 'info.50' }}>
             <Typography variant="h6" sx={{ mb: 1 }}>Hours Today</Typography>
-            <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary' }}>Expected: <strong>{todayAttendance?.expected_hours ? Number(todayAttendance.expected_hours).toFixed(2) : '—'}h</strong></Typography>
-            <Typography variant="body2" sx={{ mb: 2, color: 'text.secondary' }}>Logged: <strong>{todayAttendance?.total_hours ? Number(todayAttendance.total_hours).toFixed(2) : '—'}h</strong></Typography>
+            <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary' }}>
+              Expected: <strong>{formatDuration(todayAttendance?.expected_hours || 9)}</strong>
+            </Typography>
+            <Typography variant="body2" sx={{ mb: 2, color: 'text.secondary' }}>
+              Logged: <strong>{formatDuration(todayAttendance?.total_hours, { punchIn: todayAttendance?.punch_in_time, punchOut: todayAttendance?.punch_out_time })}</strong>
+            </Typography>
             <Box sx={{ height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <Chip label={todayAttendance?.total_hours ? 'Completed' : 'In Progress'} color={todayAttendance?.total_hours ? 'success' : 'primary'} size="small" />
             </Box>
@@ -744,6 +753,9 @@ export default function EmployeeDashboard() {
                   <Button fullWidth variant="contained" onClick={() => navigate('/app/attendance-er')} startIcon={<Bolt />}>
                     Raise ER Request
                   </Button>
+                  <Button fullWidth variant="outlined" onClick={() => navigate('/app/attendance-er?tab=od')} startIcon={<Work />}>
+                    Apply On Duty (OD)
+                  </Button>
                   <Button fullWidth variant="outlined" onClick={() => navigate('/app/leave')} startIcon={<EventAvailable />}>
                     Apply for Leave
                   </Button>
@@ -755,31 +767,150 @@ export default function EmployeeDashboard() {
             </Card>
             <Card sx={shellCardSx}>
               <CardContent sx={{ p: 3 }}>
-                <Typography variant="h6" sx={{ mb: 2, fontWeight: 700 }}>Recent Payslips</Typography>
-                <Stack spacing={1.5}>
-                  <Paper sx={{ p: 2 }}>
-                    <Typography sx={{ fontWeight: 500, mb: 0.5 }}>No recent payslips</Typography>
-                    <Typography variant="caption" color="text.secondary">Payroll section coming soon</Typography>
-                  </Paper>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+                  <Typography variant="h6" sx={{ fontWeight: 700 }}>My Payslips</Typography>
+                  <Button size="small" onClick={() => navigate('/app/payroll')} sx={{ textTransform: 'none' }}>
+                    View All
+                  </Button>
                 </Stack>
+                <Paper sx={{ p: 2, bgcolor: 'grey.50', borderRadius: 2 }}>
+                  <Typography sx={{ fontWeight: 600, mb: 0.5, fontSize: '0.85rem' }}>Salary Slips</Typography>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    Access your printable salary slips, earnings breakdown, and deductions.
+                  </Typography>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    sx={{ mt: 1.5, borderRadius: 1.5 }}
+                    onClick={() => navigate('/app/payroll')}
+                  >
+                    Open Payslips
+                  </Button>
+                </Paper>
               </CardContent>
             </Card>
           </Stack>
         </Grid>
       </Grid>
 
-      {/* Simple recent items - optional tabbed view if needed */}
+      {/* Recent Attendance Activity & Half-Day Tracking */}
       <Card sx={shellCardSx}>
         <CardContent sx={{ p: 0 }}>
-          <Box sx={{ px: 4, pt: 3, pb: 2 }}>
-            <Typography variant="h5" sx={{ fontWeight: 700, mb: 1 }}>Recent Activity</Typography>
-            <Typography color="text.secondary">Your latest updates at a glance</Typography>
+          <Box sx={{ px: 4, pt: 3, pb: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Box>
+              <Typography variant="h5" sx={{ fontWeight: 800 }}>Recent Attendance Activity</Typography>
+              <Typography color="text.secondary">Latest attendance logs, half-day applications, and working duration</Typography>
+            </Box>
+            <Button
+              variant="outlined"
+              size="small"
+              onClick={() => navigate('/app/attendance')}
+              endIcon={<ArrowForward />}
+              sx={{ borderRadius: 2 }}
+            >
+              Full Calendar
+            </Button>
           </Box>
-          <Stack spacing={2} sx={{ px: 4, pb: 4 }}>
-            <Paper sx={{ p: 3 }}>
-              <Typography color="text.secondary">No recent activity</Typography>
-            </Paper>
-          </Stack>
+          <Divider />
+          <Box sx={{ p: 3 }}>
+            {recentAttendance.length > 0 ? (
+              <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+                <Table size="small">
+                  <TableHead sx={{ bgcolor: 'grey.50' }}>
+                    <TableRow>
+                      <TableCell sx={{ fontWeight: 700 }}>Date</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Status</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Punch In</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Punch Out</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Duration</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Notes / Deductions</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {recentAttendance.map((rec) => {
+                      const isHalfDay = rec.hl_applied || rec.status === 'half_day';
+                      const durationStr = formatDuration(rec.total_hours, { punchIn: rec.punch_in_time, punchOut: rec.punch_out_time });
+                      return (
+                        <TableRow key={rec.id} sx={{ bgcolor: isHalfDay ? 'rgba(234, 88, 12, 0.04)' : rec.status === 'on_duty' ? 'rgba(37, 99, 235, 0.04)' : 'inherit' }}>
+                          <TableCell sx={{ fontWeight: 600 }}>
+                            {formatDateKey(rec.work_date, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+                          </TableCell>
+                          <TableCell>
+                            {rec.status === 'on_duty' ? (
+                              <Chip
+                                icon={<Work sx={{ fontSize: 14, color: '#ffffff !important' }} />}
+                                label="On Duty"
+                                size="small"
+                                sx={{
+                                  bgcolor: '#2563eb',
+                                  color: '#ffffff',
+                                  fontWeight: 800,
+                                  fontSize: '0.72rem',
+                                  height: 24,
+                                }}
+                              />
+                            ) : isHalfDay ? (
+                              <Chip
+                                icon={<Schedule sx={{ fontSize: 14, color: '#ffffff !important' }} />}
+                                label="Half Day Applied"
+                                size="small"
+                                sx={{
+                                  bgcolor: '#ea580c',
+                                  color: '#ffffff',
+                                  fontWeight: 800,
+                                  fontSize: '0.72rem',
+                                  height: 24,
+                                }}
+                              />
+                            ) : (
+                              <Chip
+                                label={rec.status ? String(rec.status).toUpperCase() : 'UNKNOWN'}
+                                size="small"
+                                color={
+                                  rec.status === 'present' ? 'success' :
+                                  rec.status === 'absent' ? 'error' :
+                                  rec.status === 'on_leave' ? 'secondary' : 'default'
+                                }
+                                sx={{ fontWeight: 700, fontSize: '0.72rem', height: 24 }}
+                              />
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            {formatDisplayTime(rec.punch_in_time)}
+                          </TableCell>
+                          <TableCell>
+                            {formatDisplayTime(rec.punch_out_time)}
+                          </TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>
+                            {durationStr}
+                          </TableCell>
+                          <TableCell>
+                            {isHalfDay ? (
+                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                <WarningAmber sx={{ fontSize: 16, color: '#ea580c' }} />
+                                <Typography variant="caption" sx={{ color: '#ea580c', fontWeight: 700 }}>
+                                  {Number(rec.late_minutes) > 0 ? `Late punch (${rec.late_minutes}m) past threshold • ` : ''}
+                                  0.5 day wage deduction applied in payroll
+                                </Typography>
+                              </Box>
+                            ) : rec.notes ? (
+                              <Typography variant="caption" color="text.secondary">{rec.notes}</Typography>
+                            ) : (
+                              <Typography variant="caption" color="text.secondary">—</Typography>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            ) : (
+              <Paper variant="outlined" sx={{ p: 4, textAlign: 'center', borderRadius: 2 }}>
+                <Typography color="text.secondary">No recent attendance activity recorded.</Typography>
+              </Paper>
+            )}
+          </Box>
         </CardContent>
       </Card>
     </Box>

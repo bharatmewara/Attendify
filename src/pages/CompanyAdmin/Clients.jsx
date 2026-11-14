@@ -137,16 +137,41 @@ function RowActions({ row, onView, onRefund, onDelete }) {
   );
 }
 
-// Dual-scrollbar container
+// Dual-scrollbar container with dynamic width synchronization
 function TopScrollTableContainer({ children }) {
-  const topRef  = useRef(null);
+  const topRef = useRef(null);
   const bodyRef = useRef(null);
+  const topSpacerRef = useRef(null);
 
-  const syncFromTop  = () => { if (bodyRef.current) bodyRef.current.scrollLeft = topRef.current.scrollLeft; };
-  const syncFromBody = () => { if (topRef.current)  topRef.current.scrollLeft  = bodyRef.current.scrollLeft; };
+  const syncFromTop = () => {
+    if (bodyRef.current && topRef.current) {
+      bodyRef.current.scrollLeft = topRef.current.scrollLeft;
+    }
+  };
+  const syncFromBody = () => {
+    if (topRef.current && bodyRef.current) {
+      topRef.current.scrollLeft = bodyRef.current.scrollLeft;
+    }
+  };
+
+  useEffect(() => {
+    const updateWidth = () => {
+      if (bodyRef.current && topSpacerRef.current) {
+        topSpacerRef.current.style.width = `${bodyRef.current.scrollWidth}px`;
+      }
+    };
+    updateWidth();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateWidth) : null;
+    if (ro && bodyRef.current) ro.observe(bodyRef.current);
+    window.addEventListener('resize', updateWidth);
+    return () => {
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', updateWidth);
+    };
+  }, [children]);
 
   return (
-    <Box sx={{ position: 'relative' }}>
+    <Box sx={{ position: 'relative', width: '100%' }}>
       <Box
         ref={topRef}
         onScroll={syncFromTop}
@@ -160,7 +185,7 @@ function TopScrollTableContainer({ children }) {
           '&::-webkit-scrollbar-thumb': { bgcolor: '#94A3B8', borderRadius: 4, '&:hover': { bgcolor: '#64748B' } },
         }}
       >
-        <Box sx={{ height: 1, minWidth: 1600 }} />
+        <Box ref={topSpacerRef} sx={{ height: 1, minWidth: '100%' }} />
       </Box>
 
       <TableContainer
@@ -169,14 +194,15 @@ function TopScrollTableContainer({ children }) {
         ref={bodyRef}
         onScroll={syncFromBody}
         sx={{
-          borderRadius: 0,
+          borderRadius: 2,
           overflowX: 'auto',
-          '& .MuiTableHead-root .MuiTableRow-root': { position: 'sticky', top: 0, zIndex: 2 },
+          width: '100%',
+          '& .MuiTableHead-root .MuiTableRow-root': { position: 'sticky', top: 0, zIndex: 4 },
           '& .MuiTableHead-root .MuiTableCell-root': {
             position: 'sticky',
             top: 0,
             bgcolor: '#F8FAFC',
-            zIndex: 2,
+            zIndex: 4,
             boxShadow: 'inset 0 -2px 0 #E2E8F0',
           },
           '&::-webkit-scrollbar': { height: 8 },
@@ -423,25 +449,27 @@ export default function ClientsManagement() {
           </Stack>
 
           {/* Table */}
-          <Box sx={{ mt: 2, borderRadius: 2, overflow: 'hidden', border: '1px solid #E2E8F0' }}>
+          <Box sx={{ mt: 2, borderRadius: 2, border: '1px solid #E2E8F0', overflow: 'visible' }}>
             <TopScrollTableContainer>
-              <Table size="small" sx={{ minWidth: 1500 }}>
+              <Table size="small" sx={{ minWidth: 1300 }}>
                 <TableHead>
                   <TableRow sx={{ '& th': { fontWeight: 700, fontSize: '0.78rem', whiteSpace: 'nowrap' } }}>
-                    <TableCell sx={{ width: 40 }} />
-                    <TableCell>Client Name</TableCell>
-                    <TableCell>Client Type</TableCell>
-                    <TableCell align="center">Purchases</TableCell>
-                    <TableCell align="right">Repeat Interval</TableCell>
-                    <TableCell>Latest Product</TableCell>
-                    <TableCell align="right">Latest Received</TableCell>
-                    <TableCell align="right">Total Received</TableCell>
-                    <TableCell>Mobile</TableCell>
-                    <TableCell>Email</TableCell>
-                    <TableCell>Handled By</TableCell>
-                    <TableCell>First Purchase</TableCell>
-                    <TableCell>Latest Purchase</TableCell>
-                    <TableCell align="center">Actions</TableCell>
+                    <TableCell sx={{ width: 44, minWidth: 44, position: 'sticky', left: 0, zIndex: 5, bgcolor: '#F8FAFC' }} />
+                    <TableCell sx={{ minWidth: 160, position: 'sticky', left: 44, zIndex: 5, bgcolor: '#F8FAFC', boxShadow: '2px 0 5px -2px rgba(0,0,0,0.08)' }}>
+                      Client Name
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 190 }}>Contact (Mobile & Email)</TableCell>
+                    <TableCell sx={{ minWidth: 130 }}>Handled By</TableCell>
+                    <TableCell sx={{ minWidth: 120 }}>Client Status</TableCell>
+                    <TableCell align="center" sx={{ minWidth: 80 }}>Purchases</TableCell>
+                    <TableCell align="right" sx={{ minWidth: 140 }}>Total Sales / Received</TableCell>
+                    <TableCell sx={{ minWidth: 140 }}>Latest Product</TableCell>
+                    <TableCell sx={{ minWidth: 110 }}>First Purchase</TableCell>
+                    <TableCell sx={{ minWidth: 110 }}>Latest Purchase</TableCell>
+                    <TableCell align="right" sx={{ minWidth: 120 }}>Repeat Interval</TableCell>
+                    <TableCell align="center" sx={{ width: 64, minWidth: 64, position: 'sticky', right: 0, zIndex: 5, bgcolor: '#F8FAFC', boxShadow: '-2px 0 5px -2px rgba(0,0,0,0.08)' }}>
+                      Actions
+                    </TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -450,13 +478,22 @@ export default function ClientsManagement() {
                     return (
                       <>
                         <TableRow key={row.client_key} hover sx={{ '& > *': { borderBottom: isExpanded ? 'unset' : undefined } }}>
-                          <TableCell>
+                          <TableCell sx={{ position: 'sticky', left: 0, zIndex: 3, bgcolor: '#FFFFFF' }}>
                             <IconButton size="small" onClick={() => toggleExpand(row.client_key)}>
                               {isExpanded ? <KeyboardArrowUp fontSize="small" /> : <KeyboardArrowDown fontSize="small" />}
                             </IconButton>
                           </TableCell>
-                          <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
+                          <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap', position: 'sticky', left: 44, zIndex: 3, bgcolor: '#FFFFFF', boxShadow: '2px 0 5px -2px rgba(0,0,0,0.08)' }}>
                             {row.client_name || 'N/A'}
+                          </TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                            <Typography variant="body2" fontWeight={600}>{row.client_mobile_1 || '—'}</Typography>
+                            {row.client_email ? (
+                              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{row.client_email}</Typography>
+                            ) : null}
+                          </TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                            {row.first_name ? `${row.first_name} ${row.last_name}` : 'N/A'}
                           </TableCell>
                           <TableCell>
                             {row.is_repeat_client ? (
@@ -475,6 +512,16 @@ export default function ClientsManagement() {
                               {row.total_purchases || row.submissions_count || 1}
                             </Typography>
                           </TableCell>
+                          <TableCell align="right" sx={{ fontWeight: 700, color: '#15803D', whiteSpace: 'nowrap' }}>
+                            {`${RUPEE}${formatMoney(row.total_received ?? row.total_sales ?? 0)}`}
+                          </TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>{row.last_product || 'N/A'}</TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                            {row.first_purchase_date ? new Date(row.first_purchase_date).toLocaleDateString('en-IN') : '—'}
+                          </TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                            {row.latest_purchase_date ? new Date(row.latest_purchase_date).toLocaleDateString('en-IN') : '—'}
+                          </TableCell>
                           <TableCell align="right">
                             {row.repeat_interval_days != null ? (
                               <Chip
@@ -487,25 +534,7 @@ export default function ClientsManagement() {
                               <Typography variant="caption" color="text.secondary">—</Typography>
                             )}
                           </TableCell>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>{row.last_product || 'N/A'}</TableCell>
-                          <TableCell align="right" sx={{ fontWeight: 600 }}>
-                            {row.last_amount_received != null ? `${RUPEE}${formatMoney(row.last_amount_received)}` : 'N/A'}
-                          </TableCell>
-                          <TableCell align="right" sx={{ fontWeight: 700, color: '#15803D' }}>
-                            {`${RUPEE}${formatMoney(row.total_received ?? row.total_sales ?? 0)}`}
-                          </TableCell>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>{row.client_mobile_1 || 'N/A'}</TableCell>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>{row.client_email || 'N/A'}</TableCell>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                            {row.first_name ? `${row.first_name} ${row.last_name}` : 'N/A'}
-                          </TableCell>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                            {row.first_purchase_date ? new Date(row.first_purchase_date).toLocaleDateString('en-IN') : '—'}
-                          </TableCell>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                            {row.latest_purchase_date ? new Date(row.latest_purchase_date).toLocaleDateString('en-IN') : '—'}
-                          </TableCell>
-                          <TableCell align="center">
+                          <TableCell align="center" sx={{ position: 'sticky', right: 0, zIndex: 3, bgcolor: '#FFFFFF', boxShadow: '-2px 0 5px -2px rgba(0,0,0,0.08)' }}>
                             <RowActions
                               row={row}
                               onView={openClient}
@@ -517,7 +546,7 @@ export default function ClientsManagement() {
 
                         {/* Collapsible Hierarchical Order History */}
                         <TableRow key={`${row.client_key}-details`}>
-                          <TableCell colSpan={14} sx={{ p: 0, bgcolor: '#F8FAFC' }}>
+                          <TableCell colSpan={12} sx={{ p: 0, bgcolor: '#F8FAFC' }}>
                             <Collapse in={isExpanded} timeout="auto" unmountOnExit>
                               <Box sx={{ p: 2.5, m: 1.5, bgcolor: '#FFFFFF', borderRadius: 2, border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
                                 <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} justifyContent="space-between" alignItems={{ md: 'center' }} sx={{ mb: 2 }}>

@@ -26,7 +26,8 @@ router.post('/', authenticate, authorize('company_admin', 'super_admin'), tenant
   const {
     name, start_time, end_time, working_days, grace_period_minutes,
     late_penalty_per_minute, early_leave_penalty_per_minute,
-    min_hours_full_day, min_hours_half_day, max_punch_in_time
+    min_hours_full_day, min_hours_half_day, max_punch_in_time,
+    late_threshold_for_hl_minutes
   } = req.body;
 
   try {
@@ -34,14 +35,16 @@ router.post('/', authenticate, authorize('company_admin', 'super_admin'), tenant
       `INSERT INTO shifts (
         company_id, name, start_time, end_time, working_days, grace_period_minutes, 
         late_penalty_per_minute, early_leave_penalty_per_minute,
-        min_hours_full_day, min_hours_half_day, max_punch_in_time
+        min_hours_full_day, min_hours_half_day, max_punch_in_time,
+        late_threshold_for_hl_minutes
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
       RETURNING *`,
       [
         req.companyId, name, start_time, end_time, JSON.stringify(working_days), grace_period_minutes, 
         late_penalty_per_minute, early_leave_penalty_per_minute,
-        min_hours_full_day || 8.0, min_hours_half_day || 4.0, normalizeOptionalTime(max_punch_in_time)
+        min_hours_full_day || 8.0, min_hours_half_day || 4.0, normalizeOptionalTime(max_punch_in_time),
+        late_threshold_for_hl_minutes ? Number(late_threshold_for_hl_minutes) : null
       ]
     );
 
@@ -57,7 +60,8 @@ router.put('/:id', authenticate, authorize('company_admin', 'super_admin'), tena
   const {
     name, start_time, end_time, working_days, grace_period_minutes,
     late_penalty_per_minute, early_leave_penalty_per_minute, is_active,
-    min_hours_full_day, min_hours_half_day, max_punch_in_time
+    min_hours_full_day, min_hours_half_day, max_punch_in_time,
+    late_threshold_for_hl_minutes
   } = req.body;
 
   try {
@@ -65,13 +69,15 @@ router.put('/:id', authenticate, authorize('company_admin', 'super_admin'), tena
       `UPDATE shifts 
        SET name = $1, start_time = $2, end_time = $3, working_days = $4, grace_period_minutes = $5,
            late_penalty_per_minute = $6, early_leave_penalty_per_minute = $7, is_active = $8,
-           min_hours_full_day = $9, min_hours_half_day = $10, max_punch_in_time = $11
-       WHERE id = $12::int AND ($13::int IS NULL OR company_id = $13::int)
+           min_hours_full_day = $9, min_hours_half_day = $10, max_punch_in_time = $11,
+           late_threshold_for_hl_minutes = $12
+       WHERE id = $13::int AND ($14::int IS NULL OR company_id = $14::int)
        RETURNING *`,
       [
         name, start_time, end_time, JSON.stringify(working_days), grace_period_minutes, 
         late_penalty_per_minute, early_leave_penalty_per_minute, is_active,
         min_hours_full_day, min_hours_half_day, normalizeOptionalTime(max_punch_in_time),
+        late_threshold_for_hl_minutes !== undefined ? (late_threshold_for_hl_minutes ? Number(late_threshold_for_hl_minutes) : null) : null,
         id, req.companyId
       ]
     );

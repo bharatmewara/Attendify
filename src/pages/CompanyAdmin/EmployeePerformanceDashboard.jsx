@@ -109,8 +109,9 @@ export default function EmployeePerformanceDashboard() {
                 <Chip label={`Clients: ${Number(summary?.clients_total || 0)}`} />
                 <Chip label={`New: ${Number(summary?.new_count || 0)}`} />
                 <Chip label={`Renew: ${Number(summary?.renew_count || 0)}`} />
-                <Chip color="primary" label={`Sales: ${salesTotal.toLocaleString()}`} />
-                <Chip color="success" label={`Incentives: ${Number(summary?.incentives_total || 0).toFixed(2)}`} />
+                <Chip color="primary" label={`Sales (Contribution): ₹${salesTotal.toLocaleString()}`} />
+                <Chip variant="outlined" color="primary" label={`Gross Volume: ₹${Number(summary?.transaction_amount_total || summary?.sales_gross_total || 0).toLocaleString()}`} />
+                <Chip color="success" label={`Incentives: ₹${Number(summary?.incentives_total || 0).toFixed(2)}`} />
                 <Chip variant="outlined" label={`SMS: ${Number(summary?.sms_total || 0).toLocaleString()}`} />
               </Stack>
 
@@ -118,12 +119,12 @@ export default function EmployeePerformanceDashboard() {
 
               <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ xs: 'stretch', md: 'center' }}>
                 <Typography fontWeight={800}>Monthly Target:</Typography>
-                <Typography>{target ? target.toLocaleString() : 'Not set'}</Typography>
+                <Typography>{target ? `₹${target.toLocaleString()}` : 'Not set'}</Typography>
                 {progressPct !== null ? <Chip label={`Progress: ${progressPct}%`} /> : null}
                 {data?.tier_applied ? (
                   <Chip
                     color="secondary"
-                    label={`Tier: >= ${Number(data.tier_applied.min_sales_amount).toLocaleString()} → Salary ${Number(data.tier_applied.target_total_salary).toLocaleString()}`}
+                    label={`Tier: >= ₹${Number(data.tier_applied.min_sales_amount).toLocaleString()} → Salary ₹${Number(data.tier_applied.target_total_salary).toLocaleString()}`}
                   />
                 ) : (
                   <Chip variant="outlined" label="No tier applied" />
@@ -139,31 +140,46 @@ export default function EmployeePerformanceDashboard() {
             <TableContainer component={Paper} variant="outlined">
               <Table size="small">
                 <TableHead>
-                  <TableRow>
+                  <TableRow sx={{ '& th': { fontWeight: 700 } }}>
                     <TableCell>Client</TableCell>
                     <TableCell>Product</TableCell>
                     <TableCell>Type</TableCell>
                     <TableCell>Payment</TableCell>
-                    <TableCell>Price</TableCell>
-                    <TableCell>Incentive</TableCell>
+                    <TableCell align="right">Gross Price (₹)</TableCell>
+                    <TableCell align="center">Rule %</TableCell>
+                    <TableCell align="right">Sales Contribution (₹)</TableCell>
+                    <TableCell align="right">Incentive (₹)</TableCell>
                     <TableCell>Date</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
                   {(data?.details || []).map((row) => (
                     <TableRow key={row.id}>
-                      <TableCell>{row.client_name}</TableCell>
+                      <TableCell sx={{ fontWeight: 600 }}>{row.client_name}</TableCell>
                       <TableCell>{row.product_name}</TableCell>
                       <TableCell>{String(row.package_type || '').toLowerCase() === 'renew' ? 'Renew' : 'New'}</TableCell>
                       <TableCell>{row.payment_mode || 'N/A'}</TableCell>
-                      <TableCell>{Number(row.price || 0).toLocaleString()}</TableCell>
-                      <TableCell>{Number(row.incentive_amount || 0).toFixed(2)}</TableCell>
+                      <TableCell align="right">₹{Number(row.price_gross || row.price || 0).toLocaleString()}</TableCell>
+                      <TableCell align="center">
+                        <Chip
+                          size="small"
+                          label={row.rule_percentage ? `${row.rule_percentage}%` : '0%'}
+                          color={row.rule_percentage ? 'primary' : 'default'}
+                          variant="outlined"
+                        />
+                      </TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, color: 'primary.main' }}>
+                        ₹{Number(row.sales_contribution !== undefined ? row.sales_contribution : row.price || 0).toLocaleString()}
+                      </TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 600, color: 'success.main' }}>
+                        ₹{Number(row.incentive_amount || 0).toFixed(2)}
+                      </TableCell>
                       <TableCell>{row.approved_at ? new Date(row.approved_at).toLocaleDateString('en-IN') : 'N/A'}</TableCell>
                     </TableRow>
                   ))}
                   {(data?.details || []).length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7}>
+                      <TableCell colSpan={9}>
                         <Typography variant="body2" color="text.secondary">No approved sales found for this month.</Typography>
                       </TableCell>
                     </TableRow>

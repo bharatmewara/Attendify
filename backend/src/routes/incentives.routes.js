@@ -1576,17 +1576,13 @@ router.put(
 
           const payroll = payrollResult.rows[0];
           if (payroll) {
-            const salesResult = await query(
-              `SELECT COALESCE(SUM(price), 0) AS total
-               FROM incentive_submissions
-               WHERE employee_id = $1
-                 AND company_id = $2
-                 AND status = 'approved'
-                 AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $3
-                 AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $4`,
-              [updated.employee_id, req.companyId, month, year],
-            );
-            const salesTotal = Number(salesResult.rows[0]?.total || 0);
+            const perfStats = await getPerformanceStatistics({
+              companyId: req.companyId,
+              employeeId: updated.employee_id,
+              month,
+              year,
+            });
+            const salesTotal = Number(perfStats?.summary?.sales_total || 0);
 
             const tierResult = await query(
               `SELECT min_sales_amount, target_total_salary
@@ -1703,18 +1699,13 @@ router.put(
 
           const payroll = payrollResult.rows[0];
           if (payroll) {
-            const salesResult = await query(
-              `SELECT COALESCE(SUM(price), 0) AS total
-               FROM incentive_submissions
-               WHERE employee_id = $1
-                 AND company_id = $2
-                 AND status = 'approved'
-                 AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $3
-                 AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $4`,
-              [updated.employee_id, req.companyId, perfMonth, perfYear],
-            );
-
-            const salesTotal = Number(salesResult.rows[0]?.total || 0);
+            const perfStats = await getPerformanceStatistics({
+              companyId: req.companyId,
+              employeeId: updated.employee_id,
+              month: perfMonth,
+              year: perfYear,
+            });
+            const salesTotal = Number(perfStats?.summary?.sales_total || 0);
 
             const tierResult = await query(
               `SELECT min_sales_amount, target_total_salary

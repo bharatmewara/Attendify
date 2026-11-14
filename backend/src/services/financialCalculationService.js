@@ -18,9 +18,16 @@ import { query } from '../db.js';
 import {
   calculateIncentiveFromRules,
   defaultIncentiveRulesConfigV1,
+  calculateSalesContributionFromRules,
+  getApplicableRulePercentage,
 } from '../utils/incentive_rules.js';
 
 export const roundMoney = (value) => Math.round(Number(value || 0) * 100) / 100;
+
+export {
+  calculateSalesContributionFromRules,
+  getApplicableRulePercentage,
+} from '../utils/incentive_rules.js';
 
 /**
  * Fetch company-configured incentive rules from database
@@ -98,22 +105,26 @@ export function calculateIncentiveForSale({
 export async function getPerformanceStatistics({ companyId, employeeId = null, month, year }) {
   const targetMonth = Number(month);
   const targetYear = Number(year);
+  const config = await getCompanyIncentiveRules(companyId);
 
   // If no employee specified, return company/team breakdown for all relevant employees
   if (!employeeId) {
-    const teamResult = await query(
+    const submissionsResult = await query(
       `SELECT
-         e.id AS employee_id,
+         s.id,
+         s.employee_id,
+         s.product_name,
+         s.sms_quantity,
+         s.rate,
+         s.price,
+         s.price_gross,
+         s.package_type,
+         s.incentive_amount,
+         e.id AS emp_id,
          e.first_name,
          e.last_name,
          e.employee_code,
-         e.status AS employment_status,
-         COALESCE(COUNT(s.id), 0)::int AS clients_total,
-         COALESCE(SUM(s.price), 0)::decimal(12,2) AS sales_total,
-         COALESCE(SUM(COALESCE(s.price_gross, s.price)), 0)::decimal(12,2) AS sales_gross_total,
-         COALESCE(SUM(s.incentive_amount), 0)::decimal(12,2) AS incentives_total,
-         COALESCE(COUNT(s.id) FILTER (WHERE s.package_type = 'new'), 0)::int AS new_count,
-         COALESCE(COUNT(s.id) FILTER (WHERE s.package_type = 'renew'), 0)::int AS renew_count
+         e.status AS employment_status
        FROM employees e
        LEFT JOIN incentive_submissions s
          ON s.employee_id = e.id
@@ -123,69 +134,80 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
         AND COALESCE(s.performance_year, EXTRACT(YEAR FROM s.submitted_at)::int) = $3
        WHERE e.company_id = $1::int
          AND (e.deleted_at IS NULL OR s.id IS NOT NULL)
-       GROUP BY e.id
-       ORDER BY sales_total DESC, e.first_name ASC`,
+       ORDER BY e.first_name ASC`,
       [companyId, targetMonth, targetYear],
     );
 
-    // Organization-level aggregates
-    const orgSummary = teamResult.rows.reduce(
+    const empMap = new Map();
+    for (const row of submissionsResult.rows) {
+      if (!empMap.has(row.emp_id)) {
+        empMap.set(row.emp_id, {
+          employee_id: row.emp_id,
+          first_name: row.first_name,
+          last_name: row.last_name,
+          employee_code: row.employee_code,
+          employment_status: row.employment_status,
+          clients_total: 0,
+          sales_total: 0,
+          sales_gross_total: 0,
+          transaction_amount_total: 0,
+          incentives_total: 0,
+          new_count: 0,
+          renew_count: 0,
+        });
+      }
+
+      if (row.id) {
+        const emp = empMap.get(row.emp_id);
+        const { sales_contribution } = calculateSalesContributionFromRules({
+          config,
+          productName: row.product_name,
+          smsQuantity: row.sms_quantity,
+          rate: row.rate,
+          price: row.price,
+          packageType: row.package_type,
+        });
+
+        const netPrice = roundMoney(row.price);
+        const grossPrice = roundMoney(row.price_gross || row.price);
+
+        emp.clients_total += 1;
+        emp.sales_total = roundMoney(emp.sales_total + sales_contribution);
+        emp.sales_gross_total = roundMoney(emp.sales_gross_total + grossPrice);
+        emp.transaction_amount_total = roundMoney(emp.transaction_amount_total + netPrice);
+        emp.incentives_total = roundMoney(emp.incentives_total + roundMoney(row.incentive_amount));
+        if (String(row.package_type).toLowerCase() === 'renew') {
+          emp.renew_count += 1;
+        } else {
+          emp.new_count += 1;
+        }
+      }
+    }
+
+    const employees = Array.from(empMap.values()).sort((a, b) => b.sales_total - a.sales_total);
+    const orgSummary = employees.reduce(
       (acc, row) => {
-        acc.clients_total += Number(row.clients_total || 0);
-        acc.sales_total += Number(row.sales_total || 0);
-        acc.sales_gross_total += Number(row.sales_gross_total || 0);
-        acc.incentives_total += Number(row.incentives_total || 0);
-        acc.new_count += Number(row.new_count || 0);
-        acc.renew_count += Number(row.renew_count || 0);
+        acc.clients_total += row.clients_total;
+        acc.sales_total = roundMoney(acc.sales_total + row.sales_total);
+        acc.sales_gross_total = roundMoney(acc.sales_gross_total + row.sales_gross_total);
+        acc.transaction_amount_total = roundMoney(acc.transaction_amount_total + row.transaction_amount_total);
+        acc.incentives_total = roundMoney(acc.incentives_total + row.incentives_total);
+        acc.new_count += row.new_count;
+        acc.renew_count += row.renew_count;
         return acc;
       },
-      { clients_total: 0, sales_total: 0, sales_gross_total: 0, incentives_total: 0, new_count: 0, renew_count: 0 },
+      { clients_total: 0, sales_total: 0, sales_gross_total: 0, transaction_amount_total: 0, incentives_total: 0, new_count: 0, renew_count: 0 },
     );
 
     return {
       month: targetMonth,
       year: targetYear,
       summary: orgSummary,
-      employees: teamResult.rows,
+      employees,
     };
   }
 
-  // Single Employee Performance Summary
-  const summaryResult = await query(
-    `SELECT
-       COALESCE(COUNT(*), 0)::int AS clients_total,
-       COALESCE(SUM(price), 0)::decimal(12,2) AS sales_total,
-       COALESCE(SUM(COALESCE(price_gross, price)), 0)::decimal(12,2) AS sales_gross_total,
-       COALESCE(SUM(incentive_amount), 0)::decimal(12,2) AS incentives_total,
-       COALESCE(SUM(sms_quantity), 0)::bigint AS sms_total,
-       COALESCE(COUNT(*) FILTER (WHERE package_type = 'new'), 0)::int AS new_count,
-       COALESCE(COUNT(*) FILTER (WHERE package_type = 'renew'), 0)::int AS renew_count
-     FROM incentive_submissions
-     WHERE company_id = $1::int
-       AND employee_id = $2::int
-       AND status = 'approved'
-       AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $3
-       AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $4`,
-    [companyId, employeeId, targetMonth, targetYear],
-  );
-  const summary = summaryResult.rows[0];
-
-  // Payment Breakdown
-  const paymentsResult = await query(
-    `SELECT COALESCE(payment_mode, 'Unknown') AS payment_mode,
-            COALESCE(SUM(price), 0)::decimal(12,2) AS total
-     FROM incentive_submissions
-     WHERE company_id = $1::int
-       AND employee_id = $2::int
-       AND status = 'approved'
-       AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $3
-       AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $4
-     GROUP BY COALESCE(payment_mode, 'Unknown')
-     ORDER BY total DESC`,
-    [companyId, employeeId, targetMonth, targetYear],
-  );
-
-  // Detailed Transactions
+  // Detailed Transactions for Single Employee
   const detailsResult = await query(
     `SELECT
        id,
@@ -219,6 +241,82 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
     [companyId, employeeId, targetMonth, targetYear],
   );
 
+  let salesContributionTotal = 0;
+  let transactionGrossTotal = 0;
+  let transactionNetTotal = 0;
+  let incentivesTotal = 0;
+  let smsTotal = 0;
+  let newCount = 0;
+  let renewCount = 0;
+
+  const paymentGroups = new Map();
+
+  const detailsWithContribution = detailsResult.rows.map((row) => {
+    const { rule_percentage, sales_contribution } = calculateSalesContributionFromRules({
+      config,
+      productName: row.product_name,
+      smsQuantity: row.sms_quantity,
+      rate: row.rate,
+      price: row.price,
+      packageType: row.package_type,
+    });
+
+    const netPrice = roundMoney(row.price);
+    const grossPrice = roundMoney(row.price_gross || row.price);
+    const incAmount = roundMoney(row.incentive_amount);
+
+    salesContributionTotal = roundMoney(salesContributionTotal + sales_contribution);
+    transactionNetTotal = roundMoney(transactionNetTotal + netPrice);
+    transactionGrossTotal = roundMoney(transactionGrossTotal + grossPrice);
+    incentivesTotal = roundMoney(incentivesTotal + incAmount);
+    smsTotal += Number(row.sms_quantity || 0);
+
+    if (String(row.package_type).toLowerCase() === 'renew') {
+      renewCount += 1;
+    } else {
+      newCount += 1;
+    }
+
+    const rawMode = row.payment_mode !== null && row.payment_mode !== undefined ? String(row.payment_mode).trim() : '';
+    const modeKey = rawMode.length > 0 ? rawMode : 'Unknown';
+
+    if (!paymentGroups.has(modeKey)) {
+      paymentGroups.set(modeKey, {
+        payment_mode: modeKey,
+        total: 0,
+        transaction_total: 0,
+        sales_contribution: 0,
+        count: 0,
+      });
+    }
+    const pGroup = paymentGroups.get(modeKey);
+    pGroup.total = roundMoney(pGroup.total + netPrice);
+    pGroup.transaction_total = roundMoney(pGroup.transaction_total + netPrice);
+    pGroup.sales_contribution = roundMoney(pGroup.sales_contribution + sales_contribution);
+    pGroup.count += 1;
+
+    return {
+      ...row,
+      price: netPrice,
+      price_gross: grossPrice,
+      rule_percentage,
+      sales_contribution,
+    };
+  });
+
+  const payment_breakdown = Array.from(paymentGroups.values()).sort((a, b) => b.transaction_total - a.transaction_total);
+
+  const summary = {
+    clients_total: detailsResult.rows.length,
+    sales_total: salesContributionTotal,
+    sales_gross_total: transactionGrossTotal,
+    transaction_amount_total: transactionNetTotal,
+    incentives_total: incentivesTotal,
+    sms_total: smsTotal,
+    new_count: newCount,
+    renew_count: renewCount,
+  };
+
   // Target and salary tiers
   const targetResult = await query(
     `SELECT target_sales_amount
@@ -234,7 +332,7 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
     ? Number(target_sales_amount)
     : null;
 
-  const salesTotalNum = Number(summary?.sales_total || 0);
+  const salesTotalNum = salesContributionTotal;
 
   const tierResult = await query(
     `SELECT min_sales_amount, target_total_salary
@@ -275,13 +373,9 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
     target_sales_amount,
     tier_applied: tierResult.rows[0] || null,
     tier_at_target: tierAtTargetResult.rows[0] || null,
-    summary: {
-      ...summary,
-      sales_total: salesTotalNum,
-      incentives_total: Number(summary?.incentives_total || 0),
-    },
-    payment_breakdown: paymentsResult.rows,
-    details: detailsResult.rows,
+    summary,
+    payment_breakdown,
+    details: detailsWithContribution,
   };
 }
 
@@ -291,6 +385,7 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
  */
 export async function getPerformanceHistory({ companyId, employeeId, monthsBack = 6 }) {
   const safeMonths = Math.max(1, Math.min(36, Number(monthsBack) || 6));
+  const config = await getCompanyIncentiveRules(companyId);
 
   const rowsResult = await query(
     `SELECT
@@ -335,6 +430,7 @@ export async function getPerformanceHistory({ companyId, employeeId, monthsBack 
         summary: {
           clients_total: 0,
           sales_total: 0,
+          transaction_amount_total: 0,
           incentives_total: 0,
           sms_total: 0,
         },
@@ -342,10 +438,30 @@ export async function getPerformanceHistory({ companyId, employeeId, monthsBack 
       });
     }
     const group = groupsMap.get(key);
-    group.details.push(row);
+    const { rule_percentage, sales_contribution } = calculateSalesContributionFromRules({
+      config,
+      productName: row.product_name,
+      smsQuantity: row.sms_quantity,
+      rate: row.rate,
+      price: row.price,
+      packageType: row.package_type,
+    });
+
+    const netPrice = roundMoney(row.price);
+    const grossPrice = roundMoney(row.price_gross || row.price);
+    const incAmount = roundMoney(row.incentive_amount);
+
+    group.details.push({
+      ...row,
+      price: netPrice,
+      price_gross: grossPrice,
+      rule_percentage,
+      sales_contribution,
+    });
     group.summary.clients_total += 1;
-    group.summary.sales_total = roundMoney(group.summary.sales_total + Number(row.price || 0));
-    group.summary.incentives_total = roundMoney(group.summary.incentives_total + Number(row.incentive_amount || 0));
+    group.summary.sales_total = roundMoney(group.summary.sales_total + sales_contribution);
+    group.summary.transaction_amount_total = roundMoney(group.summary.transaction_amount_total + netPrice);
+    group.summary.incentives_total = roundMoney(group.summary.incentives_total + incAmount);
     group.summary.sms_total += Number(row.sms_quantity || 0);
   }
 

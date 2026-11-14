@@ -22,6 +22,7 @@ import {
 } from '@mui/material';
 import { apiRequest } from '../lib/api';
 import { currency } from '../utils/fileExports';
+import { formatDuration } from '../utils/durationFormatter';
 
 const Stat = ({ label, value }) => (
   <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
@@ -141,7 +142,9 @@ export default function EmployeeProfileDialog({ open, onClose, employeeId }) {
                         <TableCell>{new Date(record.work_date).toLocaleDateString()}</TableCell>
                         <TableCell>{record.punch_in_time ? new Date(record.punch_in_time).toLocaleTimeString() : '-'}</TableCell>
                         <TableCell>{record.punch_out_time ? new Date(record.punch_out_time).toLocaleTimeString() : '-'}</TableCell>
-                        <TableCell>{record.total_hours || '-'}</TableCell>
+                        <TableCell>
+                          {formatDuration(record.total_hours, { punchIn: record.punch_in_time, punchOut: record.punch_out_time })}
+                        </TableCell>
                         <TableCell>{record.late_minutes || 0}</TableCell>
                         <TableCell><Chip size="small" label={record.status} /></TableCell>
                       </TableRow>

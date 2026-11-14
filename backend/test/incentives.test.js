@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { query } from '../src/db.js';
 import {
   calculateIncentiveForSale,
+  calculateSalesContributionFromRules,
   syncIncentiveStatus,
   getPerformanceStatistics,
 } from '../src/services/financialCalculationService.js';
@@ -50,6 +51,66 @@ test('Sales Statistics Isolation: Incentives must NEVER be added to sales totals
   assert.equal(genuineSalesTotal, 50000, 'Genuine sales must reflect only the sale price');
   assert.equal(incentiveAmount, 5000, 'Incentive must be calculated separately');
   assert.notEqual(genuineSalesTotal, 55000, 'Sales total must NEVER add incentive amount back into sales');
+});
+
+test('Performance Sales Contribution: Configured rule percentage applied to sales statistic', () => {
+  const config = {
+    version: 1,
+    products: [
+      {
+        name: 'Bulk SMS',
+        active: true,
+        rules: [
+          { min_price: 5000, max_price: 15000, percent_of_price: 0.05 }, // 5%
+          { min_price: 15001, max_price: 30000, percent_of_price: 0.10 }, // 10%
+          { min_price: 30001, max_price: 100000, percent_of_price: 0.08 }, // 8%
+        ],
+      },
+      {
+        name: 'WhatsApp SMS',
+        active: true,
+        rules: [
+          { min_price: 10000, max_price: 20000, percent_of_price: 0.02 }, // 2%
+        ],
+      },
+    ],
+  };
+
+  // Example 1: Transaction ₹10,000 with 5% rule -> Sales contribution ₹500
+  const ex1 = calculateSalesContributionFromRules({
+    config,
+    productName: 'Bulk SMS',
+    price: 10000,
+  });
+  assert.equal(ex1.rule_percentage, 5, 'Rule percentage should be 5%');
+  assert.equal(ex1.sales_contribution, 500, 'Eligible Sales Contribution must be ₹500, not ₹10,000');
+
+  // Example 2: Transaction ₹20,000 with 10% rule -> Sales contribution ₹2,000
+  const ex2 = calculateSalesContributionFromRules({
+    config,
+    productName: 'Bulk SMS',
+    price: 20000,
+  });
+  assert.equal(ex2.rule_percentage, 10, 'Rule percentage should be 10%');
+  assert.equal(ex2.sales_contribution, 2000, 'Eligible Sales Contribution must be ₹2,000, not ₹20,000');
+
+  // Example 3: Transaction ₹15,000 with 2% rule -> Sales contribution ₹300
+  const ex3 = calculateSalesContributionFromRules({
+    config,
+    productName: 'WhatsApp SMS',
+    price: 15000,
+  });
+  assert.equal(ex3.rule_percentage, 2, 'Rule percentage should be 2%');
+  assert.equal(ex3.sales_contribution, 300, 'Eligible Sales Contribution must be ₹300, not ₹15,000');
+
+  // Example 4: Transaction ₹50,000 with 8% rule -> Sales contribution ₹4,000
+  const ex4 = calculateSalesContributionFromRules({
+    config,
+    productName: 'Bulk SMS',
+    price: 50000,
+  });
+  assert.equal(ex4.rule_percentage, 8, 'Rule percentage should be 8%');
+  assert.equal(ex4.sales_contribution, 4000, 'Eligible Sales Contribution must be ₹4,000, not ₹50,000');
 });
 
 test('Performance Month Attribution: Prior-month submission approved in later month credits original performance period', async () => {

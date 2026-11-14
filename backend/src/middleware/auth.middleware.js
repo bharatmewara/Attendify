@@ -58,12 +58,14 @@ export const authorize = (...roles) => {
 };
 
 export const tenantIsolation = (req, res, next) => {
-  const requestedCompanyId = Number(
-    req.query.company_id || req.body?.company_id || req.headers['x-company-id'] || 0
-  );
+  const rawRequested = req.query.company_id || req.body?.company_id || req.headers['x-company-id'];
+  const requestedCompanyId =
+    rawRequested !== undefined && rawRequested !== null && !Number.isNaN(Number(rawRequested)) && Number(rawRequested) > 0
+      ? Number(rawRequested)
+      : null;
 
   if (req.user.role === 'super_admin') {
-    req.companyId = requestedCompanyId || null;
+    req.companyId = requestedCompanyId;
     req.allowAllCompanies = !req.companyId;
     return next();
   }
@@ -71,16 +73,17 @@ export const tenantIsolation = (req, res, next) => {
   const derivedCompanyId =
     req.user.company_id ||
     req.auth?.companyId ||
-    ((req.user.role === 'company_admin' || req.user.role === 'super_admin') ? requestedCompanyId : null);
+    (req.user.role === 'company_admin' ? requestedCompanyId : null);
 
-  if (!derivedCompanyId) {
+  const numCompanyId = Number(derivedCompanyId);
+  if (!derivedCompanyId || Number.isNaN(numCompanyId) || numCompanyId <= 0) {
     if (req.user.role === 'employee') {
       return res.status(403).json({ message: 'Employee user must be associated with a company.' });
     }
     return res.status(403).json({ message: 'No company association' });
   }
 
-  req.companyId = Number(derivedCompanyId);
+  req.companyId = numCompanyId;
   req.allowAllCompanies = false;
   next();
 };

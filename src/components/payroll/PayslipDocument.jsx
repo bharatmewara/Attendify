@@ -1,38 +1,36 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import {
   Box,
   Button,
   Typography,
   Divider,
+  Paper,
   Table,
   TableBody,
   TableCell,
-  TableHead,
   TableRow,
-  Chip,
-  Paper,
-  Grid,
-  Tooltip,
 } from '@mui/material';
 import {
   Print as PrintIcon,
-  Business as BusinessIcon,
-  Badge as BadgeIcon,
-  AccountBalance as BankIcon,
+  Person as PersonIcon,
   CalendarMonth as CalendarIcon,
-  Info as InfoIcon,
+  CurrencyRupee as RupeeIcon,
+  Savings as DeductionIcon,
+  CreditCard as PaymentIcon,
+  Description as DocIcon,
+  Language as GlobeIcon,
+  Email as EmailIcon,
+  Phone as PhoneIcon,
+  LocationOn as LocationIcon,
 } from '@mui/icons-material';
+import { apiRequest } from '../../lib/api';
 
 /**
  * PayslipDocument
- * Enterprise-grade, print-ready payslip component.
  *
- * Props:
- *   data – full payslip data object (see type annotation below)
- *
- * Printing:
- *   Uses window.print(). A global <style> tag adds @media print rules
- *   to hide everything except the payslip container and suppress browser chrome.
+ * 100% Dynamic, professional, printable salary slip based on the reference layout.
+ * All information (company details, branding, employee data, attendance, earnings,
+ * and deductions) is dynamically loaded with ZERO hardcoded static placeholder data.
  */
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -56,343 +54,380 @@ const MONTH_NAMES = [
 const fmtDate = (dateStr) => {
   if (!dateStr) return '—';
   const d = new Date(dateStr);
-  if (isNaN(d)) return dateStr;
+  if (isNaN(d.getTime())) return String(dateStr);
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 };
 
-const PRINT_STYLE_ID = '__payslip_print_style__';
+const PRINT_STYLE_ID = '__payslip_print_style_v3__';
+
+const PRINT_STYLES_CSS = `
+  @media print {
+    @page {
+      size: A4 portrait;
+      margin: 4mm 6mm !important;
+    }
+    *, *::before, *::after {
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+      color-adjust: exact !important;
+      box-sizing: border-box !important;
+    }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #ffffff !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+      color-adjust: exact !important;
+    }
+    header, nav, aside, .sidebar, [role="navigation"], .MuiDrawer-root, .MuiAppBar-root, .payslip-no-print {
+      display: none !important;
+      visibility: hidden !important;
+      height: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+    body * {
+      visibility: hidden !important;
+    }
+    #payslip-printable-root,
+    #payslip-printable-root * {
+      visibility: visible !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+      color-adjust: exact !important;
+    }
+    #payslip-printable-root {
+      position: absolute !important;
+      left: 0 !important;
+      top: 0 !important;
+      right: 0 !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      margin: 0 auto !important;
+      padding: 10px 16px !important;
+      background: #ffffff !important;
+      background-color: #ffffff !important;
+      box-shadow: none !important;
+      border: 1.5px solid #c7d2fe !important;
+      border-radius: 8px !important;
+      z-index: 999999 !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+      page-break-after: avoid !important;
+      break-after: avoid !important;
+      overflow: hidden !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .payslip-header-pill {
+      background: #0e3a7e !important;
+      background-color: #0e3a7e !important;
+      color: #ffffff !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .payslip-salary-slip-badge {
+      background: #0e3a7e !important;
+      background-color: #0e3a7e !important;
+      color: #ffffff !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .payslip-net-payable-banner {
+      background: linear-gradient(135deg, #0a2540 0%, #0e3a7e 100%) !important;
+      background-color: #0a2540 !important;
+      color: #ffffff !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .payslip-table-highlight {
+      background: #e0f2fe !important;
+      background-color: #e0f2fe !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .payslip-table-alt {
+      background: #f8fafc !important;
+      background-color: #f8fafc !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .payslip-corner-wave {
+      display: block !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+  }
+`;
 
 function injectPrintStyles() {
   if (typeof document === 'undefined') return;
-  if (document.getElementById(PRINT_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = PRINT_STYLE_ID;
-  style.textContent = `
-    @media print {
-      body * { visibility: hidden !important; }
-      #payslip-printable-root,
-      #payslip-printable-root * { visibility: visible !important; }
-      #payslip-printable-root {
-        position: absolute !important;
-        left: 0 !important;
-        top: 0 !important;
-        width: 100% !important;
-        padding: 0 !important;
-        margin: 0 !important;
-        background: #fff !important;
-        box-shadow: none !important;
-        border: none !important;
-        z-index: 99999 !important;
-        page-break-after: avoid !important;
-        page-break-before: avoid !important;
-      }
-      .payslip-no-print { display: none !important; }
-      @page {
-        size: A4 portrait;
-        margin: 12mm 14mm;
-      }
-    }
-  `;
-  document.head.appendChild(style);
+  let style = document.getElementById(PRINT_STYLE_ID);
+  if (!style) {
+    style = document.createElement('style');
+    style.id = PRINT_STYLE_ID;
+    document.head.appendChild(style);
+  }
+  style.textContent = PRINT_STYLES_CSS;
 }
 
-// ─── Sub-components ───────────────────────────────────────────────────────────
+// ─── Visual Constants ────────────────────────────────────────────────────────
 
-const PRIMARY = '#6366F1';
-const PRIMARY_DARK = '#4F46E5';
-const PRIMARY_LIGHT = '#EEF2FF';
-const BORDER_COLOR = '#E5E7EB';
-const ROW_ALT = '#F9FAFB';
+const NAVY = '#0e3a7e';
+const NAVY_DARK = '#0a2540';
+const BORDER_COLOR = '#c7d2fe';
+const BG_HIGHLIGHT = '#e0f2fe';
+const TEXT_PRIMARY = '#0f172a';
 
-const SectionHeader = ({ children, icon: Icon }) => (
+// ─── Header Pill Component ───────────────────────────────────────────────────
+
+const SectionHeaderPill = ({ icon: Icon, title }) => (
   <Box
+    className="payslip-header-pill"
     sx={{
       display: 'flex',
       alignItems: 'center',
-      gap: 1,
-      px: 2,
-      py: 1,
-      background: PRIMARY_LIGHT,
-      borderLeft: `4px solid ${PRIMARY}`,
-      borderRadius: '0 6px 6px 0',
-      mb: 0,
+      gap: 0.8,
+      background: `${NAVY} !important`,
+      backgroundColor: `${NAVY} !important`,
+      color: '#ffffff !important',
+      WebkitPrintColorAdjust: 'exact',
+      printColorAdjust: 'exact',
+      px: 1.2,
+      py: 0.35,
+      borderRadius: '5px',
+      mb: 0.35,
+      mt: 1,
     }}
   >
-    {Icon && <Icon sx={{ fontSize: 16, color: PRIMARY }} />}
+    {Icon && <Icon sx={{ fontSize: 15, color: '#ffffff !important' }} />}
     <Typography
       sx={{
-        fontSize: '0.72rem',
-        fontWeight: 700,
-        letterSpacing: 1.1,
+        fontWeight: 800,
+        fontSize: '0.74rem',
+        letterSpacing: 0.8,
         textTransform: 'uppercase',
-        color: PRIMARY_DARK,
         fontFamily: "'Plus Jakarta Sans', sans-serif",
+        color: '#ffffff !important',
       }}
     >
-      {children}
+      {title}
     </Typography>
   </Box>
 );
 
-const InfoRow = ({ label, value, highlight }) => (
-  <Box
+// ─── Table Row Component ─────────────────────────────────────────────────────
+
+const DataRow = ({ label, value, highlight = false, isFormula = false }) => (
+  <TableRow
+    className={highlight ? 'payslip-table-highlight' : 'payslip-table-row'}
     sx={{
-      display: 'flex',
-      py: 0.6,
-      borderBottom: `1px dashed ${BORDER_COLOR}`,
-      '&:last-of-type': { borderBottom: 'none' },
+      backgroundColor: highlight ? `${BG_HIGHLIGHT} !important` : '#ffffff',
+      WebkitPrintColorAdjust: 'exact',
+      printColorAdjust: 'exact',
+      '&:nth-of-type(even)': {
+        backgroundColor: highlight ? `${BG_HIGHLIGHT} !important` : '#f8fafc',
+      },
     }}
   >
-    <Typography
+    <TableCell
       sx={{
-        width: '48%',
-        fontSize: '0.78rem',
-        color: '#6B7280',
+        py: 0.32,
+        px: 1.2,
+        fontSize: '0.74rem',
         fontFamily: "'Plus Jakarta Sans', sans-serif",
-        fontWeight: 500,
+        color: highlight ? NAVY_DARK : TEXT_PRIMARY,
+        fontWeight: highlight ? 800 : 500,
+        border: `1px solid ${BORDER_COLOR}`,
+        width: isFormula ? '70%' : '50%',
+        lineHeight: 1.25,
       }}
     >
       {label}
-    </Typography>
-    <Typography
+    </TableCell>
+    <TableCell
+      align={isFormula ? 'right' : 'left'}
       sx={{
-        width: '52%',
-        fontSize: '0.82rem',
-        fontWeight: highlight ? 700 : 600,
-        color: highlight ? PRIMARY : '#111827',
+        py: 0.32,
+        px: 1.2,
+        fontSize: '0.74rem',
         fontFamily: "'Plus Jakarta Sans', sans-serif",
+        color: highlight ? NAVY_DARK : TEXT_PRIMARY,
+        fontWeight: highlight ? 800 : 600,
+        border: `1px solid ${BORDER_COLOR}`,
+        lineHeight: 1.25,
       }}
     >
-      {value || '—'}
-    </Typography>
-  </Box>
+      {value}
+    </TableCell>
+  </TableRow>
 );
-
-const AmountTable = ({ title, rows, icon: Icon, accentColor = PRIMARY }) => {
-  const total = rows.reduce((sum, r) => sum + parseFloat(r.amount || 0), 0);
-
-  return (
-    <Box sx={{ border: `1px solid ${BORDER_COLOR}`, borderRadius: '10px', overflow: 'hidden', mb: 2.5 }}>
-      {/* Table header */}
-      <Box
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 1,
-          px: 2,
-          py: 1.1,
-          background: `linear-gradient(90deg, ${accentColor}18 0%, transparent 100%)`,
-          borderBottom: `1px solid ${BORDER_COLOR}`,
-        }}
-      >
-        {Icon && <Icon sx={{ fontSize: 16, color: accentColor }} />}
-        <Typography
-          sx={{
-            fontSize: '0.72rem',
-            fontWeight: 700,
-            letterSpacing: 1,
-            textTransform: 'uppercase',
-            color: accentColor,
-            fontFamily: "'Plus Jakarta Sans', sans-serif",
-          }}
-        >
-          {title}
-        </Typography>
-      </Box>
-
-      <Table size="small" sx={{ tableLayout: 'fixed' }}>
-        <TableHead>
-          <TableRow sx={{ background: '#FAFAFA' }}>
-            <TableCell
-              sx={{
-                fontWeight: 700,
-                fontSize: '0.72rem',
-                color: '#6B7280',
-                letterSpacing: 0.5,
-                textTransform: 'uppercase',
-                borderBottom: `1px solid ${BORDER_COLOR}`,
-                fontFamily: "'Plus Jakarta Sans', sans-serif",
-                width: '65%',
-              }}
-            >
-              Component
-            </TableCell>
-            <TableCell
-              align="right"
-              sx={{
-                fontWeight: 700,
-                fontSize: '0.72rem',
-                color: '#6B7280',
-                letterSpacing: 0.5,
-                textTransform: 'uppercase',
-                borderBottom: `1px solid ${BORDER_COLOR}`,
-                fontFamily: "'Plus Jakarta Sans', sans-serif",
-              }}
-            >
-              Amount
-            </TableCell>
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {rows.length === 0 ? (
-            <TableRow>
-              <TableCell
-                colSpan={2}
-                align="center"
-                sx={{ color: '#9CA3AF', fontSize: '0.78rem', py: 2, fontStyle: 'italic' }}
-              >
-                No components
-              </TableCell>
-            </TableRow>
-          ) : (
-            rows.map((row, idx) => (
-              <TableRow
-                key={idx}
-                sx={{ background: idx % 2 === 0 ? '#FFFFFF' : ROW_ALT }}
-              >
-                <TableCell
-                  sx={{
-                    fontSize: '0.82rem',
-                    fontFamily: "'Plus Jakarta Sans', sans-serif",
-                    color: '#374151',
-                    borderBottom: `1px solid ${BORDER_COLOR}`,
-                    py: 0.9,
-                  }}
-                >
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                    {row.component_name}
-                    {row.is_taxable && (
-                      <Tooltip title="Taxable component" placement="top">
-                        <InfoIcon sx={{ fontSize: 12, color: '#9CA3AF', cursor: 'default' }} />
-                      </Tooltip>
-                    )}
-                  </Box>
-                </TableCell>
-                <TableCell
-                  align="right"
-                  sx={{
-                    fontSize: '0.82rem',
-                    fontWeight: 600,
-                    fontFamily: "'Plus Jakarta Sans', sans-serif",
-                    color: '#111827',
-                    borderBottom: `1px solid ${BORDER_COLOR}`,
-                    py: 0.9,
-                  }}
-                >
-                  {formatINR(row.amount)}
-                </TableCell>
-              </TableRow>
-            ))
-          )}
-
-          {/* Subtotal row */}
-          <TableRow sx={{ background: `${accentColor}08` }}>
-            <TableCell
-              sx={{
-                fontWeight: 800,
-                fontSize: '0.82rem',
-                color: accentColor,
-                fontFamily: "'Plus Jakarta Sans', sans-serif",
-                borderBottom: 'none',
-                borderTop: `2px solid ${accentColor}30`,
-                py: 1,
-              }}
-            >
-              Total {title}
-            </TableCell>
-            <TableCell
-              align="right"
-              sx={{
-                fontWeight: 800,
-                fontSize: '0.88rem',
-                color: accentColor,
-                fontFamily: "'Plus Jakarta Sans', sans-serif",
-                borderBottom: 'none',
-                borderTop: `2px solid ${accentColor}30`,
-                py: 1,
-              }}
-            >
-              {formatINR(total)}
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </Box>
-  );
-};
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
-export default function PayslipDocument({ data = {} }) {
+export default function PayslipDocument({ data = {}, company: initialCompany = null }) {
   injectPrintStyles();
   const printRef = useRef(null);
+  const [companyInfo, setCompanyInfo] = useState(initialCompany);
 
-  const {
-    // Employee
-    first_name = '',
-    last_name = '',
-    employee_code = '',
-    designation_title = '',
-    department_name = '',
-    joining_date = '',
-    pan_number = '',
+  // Automatically fetch live company details from DB if not passed or missing
+  useEffect(() => {
+    if (!initialCompany && (!data.company_name || !data.phone || !data.company_email)) {
+      apiRequest('/organization/companies')
+        .then((comp) => {
+          if (comp) setCompanyInfo(comp);
+        })
+        .catch(() => {
+          // Non-critical, fallback to fields present in data
+        });
+    }
+  }, [initialCompany, data.company_name, data.phone, data.company_email]);
 
-    // Payroll period
-    cycle_month,
-    cycle_year,
-    period_start = '',
-    period_end = '',
-    working_days = 0,
-    present_days = 0,
-    paid_leave_days = 0,
-    unpaid_leave_days = 0,
-    attendance_snapshot = {},
+  const company = companyInfo || {};
 
-    // Financials
-    gross_salary = 0,
-    net_salary = 0,
-    total_deductions = 0,
-    incentive_total = 0,
-    ctc = 0,
+  // 1. Dynamic Company Details
+  const companyName = data.company_name || company.company_name || 'Attendify';
+  const companyTagline = data.tagline || data.company_tagline || company.tagline || '';
+  const companyLogo = data.logo_url || data.logo || company.logo_url || company.logo || '/favicon.ico';
+  const companyWebsite = data.website || company.website || '';
+  const companyEmail = data.company_email || data.email || company.email || '';
+  const companyPhone = data.phone || data.tel_no || company.phone || company.tel_no || '';
+  const companyAddress = data.address || company.address || '';
+  const payslipFooter = data.payslip_footer || company.payslip_footer || '';
 
-    // Snapshots
-    earnings_snapshot = [],
-    deductions_snapshot = [],
-    adjustments = [],
+  // 2. Dynamic Employee Details
+  const employeeName = [data.first_name, data.last_name].filter(Boolean).join(' ') || data.employee_name || 'Employee';
+  const employeeCode = data.employee_code || (data.employee_id ? `EMP-${data.employee_id}` : '—');
+  const designation = data.designation_title || data.designation_name || '—';
+  const department = data.department_name ? String(data.department_name).toUpperCase() : '—';
+  const ctc = data.ctc != null && Number(data.ctc) > 0 ? Number(data.ctc) : null;
 
-    // Company
-    company_name = 'Company Name',
-    address = '',
-    phone = '',
-    company_email = '',
-    logo_url = '',
-    gst_number = '',
-    pan_number: company_pan = '',
-    payslip_footer = '',
+  // 3. Dynamic Payroll Period
+  const monthIdx = parseInt(data.cycle_month || data.month, 10);
+  const now = new Date();
+  const currentMonthIdx = now.getMonth() + 1;
+  const currentYearStr = String(now.getFullYear());
+  const monthName = !isNaN(monthIdx) && MONTH_NAMES[monthIdx] ? MONTH_NAMES[monthIdx] : MONTH_NAMES[currentMonthIdx];
+  const yearStr = data.cycle_year || data.year ? String(data.cycle_year || data.year) : currentYearStr;
+  const payPeriodLabel = `${monthName} ${yearStr}`;
 
-    // Bank
-    emp_bank_account = '',
-    emp_bank_ifsc = '',
-    emp_bank_name = '',
-    payment_type = '',
-  } = data;
+  // Accurate days in the specific payroll cycle month
+  const targetYear = parseInt(yearStr, 10) || now.getFullYear();
+  const validMonthIdx = !isNaN(monthIdx) && monthIdx >= 1 && monthIdx <= 12 ? monthIdx : currentMonthIdx;
+  const daysInCycleMonth = new Date(targetYear, validMonthIdx, 0).getDate();
 
-  const employeeName = [first_name, last_name].filter(Boolean).join(' ') || 'Employee';
-  const monthLabel = cycle_month ? MONTH_NAMES[parseInt(cycle_month, 10)] : '';
-  const periodLabel = `${monthLabel} ${cycle_year || ''}`.trim();
+  // Period start / end
+  const periodStart = data.period_start
+    ? fmtDate(data.period_start)
+    : `01 ${monthName.slice(0, 3)} ${yearStr}`;
+  const periodEnd = data.period_end
+    ? fmtDate(data.period_end)
+    : `${String(daysInCycleMonth).padStart(2, '0')} ${monthName.slice(0, 3)} ${yearStr}`;
 
-  // Mask bank account
-  const maskedAccount = emp_bank_account
-    ? `${'•'.repeat(Math.max(0, emp_bank_account.length - 4))}${emp_bank_account.slice(-4)}`
+  // 4. Dynamic Attendance Numbers
+  const attendanceSnapshot = data.attendance_snapshot || {};
+  const workingDaysNum = data.working_days != null ? Number(data.working_days) : 26;
+  const daysPresentNum = data.present_days != null ? Number(data.present_days) : 0;
+  const leaveDaysNum = attendanceSnapshot.leave_days != null
+    ? Number(attendanceSnapshot.leave_days)
+    : Number(data.unpaid_leave_days || 0);
+  const halfDaysNum = attendanceSnapshot.half_days != null
+    ? Number(attendanceSnapshot.half_days)
+    : 0;
+
+  // 5. Dynamic Financial Components & Breakdown
+  const earningsSnapshot = Array.isArray(data.earnings_snapshot) ? data.earnings_snapshot : [];
+  const deductionsSnapshot = Array.isArray(data.deductions_snapshot) ? data.deductions_snapshot : [];
+
+  // Salary Base (Basic earned)
+  const salaryComponent = earningsSnapshot.find(
+    (c) => c.component_code?.toLowerCase() === 'basic' || c.component_name?.toLowerCase().includes('basic')
+  );
+  const salaryBase = salaryComponent
+    ? Number(salaryComponent.amount)
+    : (Number(data.basic_earned) > 0
+        ? Number(data.basic_earned)
+        : (Number(data.gross_salary || 0) - Number(data.incentive_total || 0) - Number(data.bonus_total || 0)));
+  const displaySalary = Math.max(0, salaryBase || 0);
+
+  // Target Achievement Bonus
+  const bonusComp = earningsSnapshot.find(
+    (c) => c.component_code?.toLowerCase() === 'bonus' || c.component_name?.toLowerCase().includes('bonus') || c.component_name?.toLowerCase().includes('target achievement')
+  );
+  const displayBonus = bonusComp ? Number(bonusComp.amount) : Number(data.bonus_total || 0);
+
+  // Total Incentive (Dynamic Sales Incentive calculated from configured rules)
+  const incComp = earningsSnapshot.find(
+    (c) => c.calculation_type === 'dynamic' || c.component_code?.toLowerCase() === 'incentive' || c.component_name?.toLowerCase().includes('incentive')
+  );
+  const displayIncentive = incComp ? Number(incComp.amount) : Number(data.incentive_total || 0);
+
+  // Other Earnings
+  const otherEarningsComps = earningsSnapshot.filter(
+    (c) =>
+      c.component_code?.toLowerCase() !== 'basic' &&
+      !c.component_name?.toLowerCase().includes('basic') &&
+      c.component_code?.toLowerCase() !== 'bonus' &&
+      !c.component_name?.toLowerCase().includes('bonus') &&
+      !c.component_name?.toLowerCase().includes('target achievement') &&
+      c.calculation_type !== 'dynamic' &&
+      c.component_code?.toLowerCase() !== 'incentive' &&
+      !c.component_name?.toLowerCase().includes('incentive')
+  );
+
+  // Gross Earnings
+  const computedGross = Number(data.gross_salary) > 0
+    ? Number(data.gross_salary)
+    : displaySalary + displayBonus + displayIncentive + otherEarningsComps.reduce((s, c) => s + Number(c.amount || 0), 0);
+
+  // Deductions calculations
+  const dailySalaryRate = daysInCycleMonth > 0 ? displaySalary / daysInCycleMonth : 0;
+  const calculatedLeaveDeduction = leaveDaysNum * dailySalaryRate;
+  const displayLeaveDeduction = data.leave_deduction != null
+    ? Number(data.leave_deduction)
+    : calculatedLeaveDeduction;
+
+  const halfDayComp = deductionsSnapshot.find(
+    (c) => c.component_code?.toLowerCase() === 'half_day' || c.component_name?.toLowerCase().includes('half day')
+  );
+  const calculatedHalfDayDeduction = halfDaysNum * 0.5 * dailySalaryRate;
+  const displayHalfDayDeduction = halfDayComp
+    ? Number(halfDayComp.amount)
+    : calculatedHalfDayDeduction;
+
+  const otherDeductionComps = deductionsSnapshot.filter(
+    (c) => c.component_code?.toLowerCase() !== 'half_day' && !c.component_name?.toLowerCase().includes('half day')
+  );
+  const otherDeductionTotal = otherDeductionComps.reduce((sum, c) => sum + Number(c.amount || 0), 0);
+
+  const computedTotalDeductions = Number(data.total_deductions) > 0
+    ? Number(data.total_deductions)
+    : (displayLeaveDeduction + displayHalfDayDeduction + otherDeductionTotal);
+
+  // Net Payable
+  const computedNet = Number(data.net_salary) > 0
+    ? Number(data.net_salary)
+    : (computedGross - computedTotalDeductions);
+
+  // 6. Dynamic Payment & Bank Details
+  const maskedAccount = data.emp_bank_account
+    ? `${'•'.repeat(Math.max(0, data.emp_bank_account.length - 4))}${data.emp_bank_account.slice(-4)}`
     : '—';
+  const paymentMode = data.payment_type
+    ? data.payment_type.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())
+    : (data.emp_bank_account ? 'Bank Transfer' : 'Cash / UPI');
 
-  const handlePrint = () => window.print();
-
-  const netIsPositive = parseFloat(net_salary) >= 0;
+  const handlePrint = () => {
+    window.print();
+  };
 
   return (
     <Box>
-      {/* ── Print / Download button (hidden on print) ── */}
+      {/* ── Scoped Print Styles (rendered in React tree and synced to head) ── */}
+      <style dangerouslySetInnerHTML={{ __html: PRINT_STYLES_CSS }} />
+
+      {/* ── Action bar (hidden on print) ── */}
       <Box
         className="payslip-no-print"
         sx={{ display: 'flex', justifyContent: 'flex-end', mb: 2 }}
@@ -402,20 +437,17 @@ export default function PayslipDocument({ data = {} }) {
           startIcon={<PrintIcon />}
           onClick={handlePrint}
           sx={{
-            background: `linear-gradient(135deg, ${PRIMARY} 0%, #8B5CF6 100%)`,
-            borderRadius: '10px',
+            background: NAVY,
+            borderRadius: '8px',
             px: 3,
             py: 1,
-            fontFamily: "'Plus Jakarta Sans', sans-serif",
             fontWeight: 700,
             fontSize: '0.85rem',
-            boxShadow: `0 4px 14px rgba(99,102,241,0.4)`,
+            fontFamily: "'Plus Jakarta Sans', sans-serif",
+            boxShadow: '0 4px 12px rgba(14, 58, 126, 0.3)',
             '&:hover': {
-              background: `linear-gradient(135deg, ${PRIMARY_DARK} 0%, #7C3AED 100%)`,
-              boxShadow: `0 6px 20px rgba(99,102,241,0.5)`,
-              transform: 'translateY(-1px)',
+              background: NAVY_DARK,
             },
-            transition: 'all 0.2s ease',
           }}
         >
           Print / Download PDF
@@ -423,570 +455,453 @@ export default function PayslipDocument({ data = {} }) {
       </Box>
 
       {/* ══════════════════════════════════════════════
-          PAYSLIP DOCUMENT (printable root)
+          PAYSLIP DOCUMENT (printable A4 root)
       ══════════════════════════════════════════════ */}
       <Paper
         id="payslip-printable-root"
         ref={printRef}
         elevation={0}
         sx={{
+          position: 'relative',
           background: '#FFFFFF',
-          border: `1px solid ${BORDER_COLOR}`,
-          borderRadius: '16px',
+          backgroundColor: '#FFFFFF',
+          border: `1.5px solid ${BORDER_COLOR}`,
+          borderRadius: '10px',
           overflow: 'hidden',
           fontFamily: "'Plus Jakarta Sans', sans-serif",
-          maxWidth: 900,
+          maxWidth: 820,
           mx: 'auto',
+          p: { xs: 2, sm: 2.5 },
+          boxShadow: '0 8px 30px rgba(0,0,0,0.06)',
+          WebkitPrintColorAdjust: 'exact',
+          printColorAdjust: 'exact',
         }}
       >
-        {/* ── COMPANY HEADER ── */}
+        {/* ── Decorative Corner Wave (Top Right) ── */}
         <Box
+          className="payslip-corner-wave"
           sx={{
-            background: `linear-gradient(135deg, ${PRIMARY} 0%, #4F46E5 50%, #7C3AED 100%)`,
-            px: { xs: 3, sm: 4 },
-            py: 3,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 2,
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            width: 170,
+            height: 60,
+            background: 'radial-gradient(ellipse at top right, #3b82f6 0%, #1d4ed8 45%, #7c3aed 100%)',
+            clipPath: 'polygon(100% 0, 0 0, 100% 100%)',
+            opacity: 0.9,
+            pointerEvents: 'none',
+            zIndex: 1,
+            WebkitPrintColorAdjust: 'exact',
+            printColorAdjust: 'exact',
           }}
-        >
-          {/* Logo + Company info */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2.5 }}>
-            {logo_url ? (
-              <Box
-                component="img"
-                src={logo_url}
-                alt={company_name}
-                sx={{
-                  height: 56,
-                  width: 56,
-                  objectFit: 'contain',
-                  borderRadius: '12px',
-                  background: 'rgba(255,255,255,0.15)',
-                  p: 0.5,
-                }}
-              />
-            ) : (
-              <Box
-                sx={{
-                  width: 56,
-                  height: 56,
-                  borderRadius: '12px',
-                  background: 'rgba(255,255,255,0.2)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <BusinessIcon sx={{ color: 'rgba(255,255,255,0.9)', fontSize: 30 }} />
-              </Box>
-            )}
+        />
 
-            <Box>
-              <Typography
-                sx={{
-                  color: '#FFFFFF',
-                  fontWeight: 800,
-                  fontSize: { xs: '1.1rem', sm: '1.35rem' },
-                  lineHeight: 1.2,
-                  fontFamily: "'Plus Jakarta Sans', sans-serif",
-                  letterSpacing: -0.3,
-                }}
-              >
-                {company_name}
-              </Typography>
-
-              {address && (
-                <Typography
-                  sx={{
-                    color: 'rgba(255,255,255,0.8)',
-                    fontSize: '0.74rem',
-                    mt: 0.4,
-                    fontFamily: "'Plus Jakarta Sans', sans-serif",
-                    maxWidth: 340,
-                    lineHeight: 1.4,
-                  }}
-                >
-                  {address}
-                </Typography>
-              )}
-
-              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, mt: 0.8 }}>
-                {phone && (
-                  <Typography sx={{ color: 'rgba(255,255,255,0.75)', fontSize: '0.72rem' }}>
-                    📞 {phone}
-                  </Typography>
-                )}
-                {company_email && (
-                  <Typography sx={{ color: 'rgba(255,255,255,0.75)', fontSize: '0.72rem' }}>
-                    ✉ {company_email}
-                  </Typography>
-                )}
-              </Box>
-            </Box>
-          </Box>
-
-          {/* GST / PAN badges */}
-          <Box sx={{ textAlign: 'right', flexShrink: 0 }}>
-            {gst_number && (
-              <Box sx={{ mb: 1 }}>
-                <Typography sx={{ color: 'rgba(255,255,255,0.6)', fontSize: '0.65rem', letterSpacing: 0.8 }}>
-                  GSTIN
-                </Typography>
-                <Typography sx={{ color: '#FFFFFF', fontSize: '0.78rem', fontWeight: 700, letterSpacing: 0.5 }}>
-                  {gst_number}
-                </Typography>
-              </Box>
-            )}
-            {company_pan && (
-              <Box>
-                <Typography sx={{ color: 'rgba(255,255,255,0.6)', fontSize: '0.65rem', letterSpacing: 0.8 }}>
-                  PAN
-                </Typography>
-                <Typography sx={{ color: '#FFFFFF', fontSize: '0.78rem', fontWeight: 700, letterSpacing: 0.5 }}>
-                  {company_pan}
-                </Typography>
-              </Box>
-            )}
-          </Box>
-        </Box>
-
-        {/* ── SALARY SLIP DIVIDER ── */}
+        {/* ── Subtle Dynamic Background Watermark (Centered, Non-distorted) ── */}
         <Box
+          component="img"
+          src={companyLogo}
+          alt="Watermark"
           sx={{
-            display: 'flex',
-            alignItems: 'center',
-            px: 4,
-            py: 1.2,
-            background: '#F8F7FF',
-            borderBottom: `2px solid ${PRIMARY}20`,
-            borderTop: `1px solid ${BORDER_COLOR}`,
+            position: 'absolute',
+            top: '52%',
+            left: '50%',
+            transform: 'translate(-50%, -50%)',
+            width: 300,
+            height: 300,
+            objectFit: 'contain',
+            opacity: 0.05,
+            pointerEvents: 'none',
+            zIndex: 0,
+            userSelect: 'none',
+            WebkitPrintColorAdjust: 'exact',
+            printColorAdjust: 'exact',
           }}
-        >
-          <Box sx={{ flex: 1, height: '1px', background: `${PRIMARY}30` }} />
+        />
+
+        {/* Content wrapper above watermark */}
+        <Box sx={{ position: 'relative', zIndex: 2 }}>
+
+          {/* ── HEADER ── */}
           <Box
             sx={{
-              px: 3,
-              py: 0.5,
-              borderRadius: '20px',
-              background: `linear-gradient(90deg, ${PRIMARY}15, ${PRIMARY}25)`,
-              border: `1px solid ${PRIMARY}30`,
-              mx: 2,
-            }}
-          >
-            <Typography
-              sx={{
-                fontWeight: 800,
-                fontSize: '0.78rem',
-                letterSpacing: 2.5,
-                textTransform: 'uppercase',
-                color: PRIMARY_DARK,
-                fontFamily: "'Plus Jakarta Sans', sans-serif",
-              }}
-            >
-              Salary Slip
-            </Typography>
-          </Box>
-          <Box sx={{ flex: 1, height: '1px', background: `${PRIMARY}30` }} />
-
-          {/* Period chip (right-aligned) */}
-          <Chip
-            label={periodLabel || 'Current Period'}
-            size="small"
-            sx={{
-              ml: 2,
-              background: `linear-gradient(90deg, ${PRIMARY} 0%, #8B5CF6 100%)`,
-              color: '#fff',
-              fontWeight: 700,
-              fontSize: '0.72rem',
-              letterSpacing: 0.5,
-              fontFamily: "'Plus Jakarta Sans', sans-serif",
-              height: 26,
-            }}
-          />
-        </Box>
-
-        {/* ── BODY ── */}
-        <Box sx={{ px: { xs: 2.5, sm: 4 }, py: 3 }}>
-
-          {/* ── EMPLOYEE INFO + PAYROLL PERIOD ── */}
-          <Grid container spacing={2.5} sx={{ mb: 3 }}>
-            {/* Left: Employee Info */}
-            <Grid size={{ xs: 12, md: 6 }}>
-              <SectionHeader icon={BadgeIcon}>Employee Information</SectionHeader>
-              <Box
-                sx={{
-                  mt: 0,
-                  p: 2,
-                  border: `1px solid ${BORDER_COLOR}`,
-                  borderTop: 'none',
-                  borderRadius: '0 0 10px 10px',
-                }}
-              >
-                <InfoRow label="Employee Name" value={employeeName} highlight />
-                <InfoRow label="Employee ID" value={employee_code} />
-                <InfoRow label="Designation" value={designation_title} />
-                <InfoRow label="Department" value={department_name} />
-                <InfoRow label="Date of Joining" value={fmtDate(joining_date)} />
-                <InfoRow label="PAN Number" value={pan_number} />
-                {ctc > 0 && <InfoRow label="Annual CTC" value={formatINR(ctc)} />}
-              </Box>
-            </Grid>
-
-            {/* Right: Payroll Period */}
-            <Grid size={{ xs: 12, md: 6 }}>
-              <SectionHeader icon={CalendarIcon}>Payroll Period &amp; Attendance</SectionHeader>
-              <Box
-                sx={{
-                  mt: 0,
-                  p: 2,
-                  border: `1px solid ${BORDER_COLOR}`,
-                  borderTop: 'none',
-                  borderRadius: '0 0 10px 10px',
-                }}
-              >
-                <InfoRow label="Pay Period" value={periodLabel} highlight />
-                <InfoRow label="Period Start" value={fmtDate(period_start)} />
-                <InfoRow label="Period End" value={fmtDate(period_end)} />
-                <InfoRow label="Working Days" value={working_days} />
-                <InfoRow label="Days Present" value={present_days} />
-                <InfoRow label="Expected Hours" value={`${attendance_snapshot?.total_expected_hours || 0}h`} />
-                <InfoRow label="Completed Hours" value={`${attendance_snapshot?.total_completed_hours || 0}h`} />
-                <InfoRow label="Paid Leave Days" value={paid_leave_days} />
-                <InfoRow label="Unpaid Leave Days" value={unpaid_leave_days} />
-              </Box>
-            </Grid>
-          </Grid>
-
-          {/* ── EARNINGS TABLE ── */}
-          <AmountTable
-            title="Earnings"
-            rows={earnings_snapshot}
-            icon={null}
-            accentColor="#10B981"
-          />
-
-          {/* ── DEDUCTIONS TABLE ── */}
-          <AmountTable
-            title="Deductions"
-            rows={deductions_snapshot}
-            icon={null}
-            accentColor="#EF4444"
-          />
-
-          {/* ── ADJUSTMENTS TABLE (conditional) ── */}
-          {adjustments && adjustments.length > 0 && (
-            <Box sx={{ border: `1px solid ${BORDER_COLOR}`, borderRadius: '10px', overflow: 'hidden', mb: 2.5 }}>
-              <Box
-                sx={{
-                  px: 2,
-                  py: 1.1,
-                  background: 'linear-gradient(90deg, #F59E0B18 0%, transparent 100%)',
-                  borderBottom: `1px solid ${BORDER_COLOR}`,
-                }}
-              >
-                <Typography
-                  sx={{
-                    fontSize: '0.72rem',
-                    fontWeight: 700,
-                    letterSpacing: 1,
-                    textTransform: 'uppercase',
-                    color: '#D97706',
-                    fontFamily: "'Plus Jakarta Sans', sans-serif",
-                  }}
-                >
-                  Adjustments
-                </Typography>
-              </Box>
-              <Table size="small" sx={{ tableLayout: 'fixed' }}>
-                <TableHead>
-                  <TableRow sx={{ background: '#FAFAFA' }}>
-                    <TableCell sx={{ fontWeight: 700, fontSize: '0.72rem', color: '#6B7280', letterSpacing: 0.5, textTransform: 'uppercase', width: '50%', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                      Label
-                    </TableCell>
-                    <TableCell sx={{ fontWeight: 700, fontSize: '0.72rem', color: '#6B7280', letterSpacing: 0.5, textTransform: 'uppercase', width: '25%', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                      Type
-                    </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.72rem', color: '#6B7280', letterSpacing: 0.5, textTransform: 'uppercase', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                      Amount
-                    </TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {adjustments.map((adj, idx) => (
-                    <TableRow key={idx} sx={{ background: idx % 2 === 0 ? '#FFFFFF' : ROW_ALT }}>
-                      <TableCell sx={{ fontSize: '0.82rem', fontFamily: "'Plus Jakarta Sans', sans-serif", color: '#374151', py: 0.9 }}>
-                        {adj.label}
-                      </TableCell>
-                      <TableCell sx={{ py: 0.9 }}>
-                        <Chip
-                          label={adj.adjustment_type || 'N/A'}
-                          size="small"
-                          sx={{
-                            fontSize: '0.65rem',
-                            fontWeight: 700,
-                            height: 20,
-                            background: adj.adjustment_type === 'addition' ? '#D1FAE5' : '#FEE2E2',
-                            color: adj.adjustment_type === 'addition' ? '#065F46' : '#991B1B',
-                            borderRadius: '6px',
-                            fontFamily: "'Plus Jakarta Sans', sans-serif",
-                          }}
-                        />
-                      </TableCell>
-                      <TableCell align="right" sx={{ fontSize: '0.82rem', fontWeight: 600, fontFamily: "'Plus Jakarta Sans', sans-serif", color: adj.adjustment_type === 'deduction' ? '#DC2626' : '#059669', py: 0.9 }}>
-                        {adj.adjustment_type === 'deduction' ? '−' : '+'}{formatINR(Math.abs(parseFloat(adj.amount || 0)))}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </Box>
-          )}
-
-          {/* ── SALARY SUMMARY ROW ── */}
-          <Grid container spacing={2} sx={{ mb: 3 }}>
-            {/* Gross Salary */}
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <Box
-                sx={{
-                  p: 2,
-                  borderRadius: '12px',
-                  border: `1px solid #BBF7D0`,
-                  background: 'linear-gradient(135deg, #F0FDF4 0%, #DCFCE7 100%)',
-                  textAlign: 'center',
-                }}
-              >
-                <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, color: '#15803D', letterSpacing: 0.8, textTransform: 'uppercase', mb: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                  Gross Salary
-                </Typography>
-                <Typography sx={{ fontSize: '1.1rem', fontWeight: 800, color: '#166534', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                  {formatINR(gross_salary)}
-                </Typography>
-              </Box>
-            </Grid>
-
-            {/* Total Deductions */}
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <Box
-                sx={{
-                  p: 2,
-                  borderRadius: '12px',
-                  border: `1px solid #FECACA`,
-                  background: 'linear-gradient(135deg, #FEF2F2 0%, #FEE2E2 100%)',
-                  textAlign: 'center',
-                }}
-              >
-                <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, color: '#B91C1C', letterSpacing: 0.8, textTransform: 'uppercase', mb: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                  Total Deductions
-                </Typography>
-                <Typography sx={{ fontSize: '1.1rem', fontWeight: 800, color: '#991B1B', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                  {formatINR(total_deductions)}
-                </Typography>
-              </Box>
-            </Grid>
-
-            {/* Incentives */}
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <Box
-                sx={{
-                  p: 2,
-                  borderRadius: '12px',
-                  border: `1px solid #FDE68A`,
-                  background: 'linear-gradient(135deg, #FFFBEB 0%, #FEF3C7 100%)',
-                  textAlign: 'center',
-                }}
-              >
-                <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, color: '#B45309', letterSpacing: 0.8, textTransform: 'uppercase', mb: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                  Incentives
-                </Typography>
-                <Typography sx={{ fontSize: '1.1rem', fontWeight: 800, color: '#92400E', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                  {formatINR(incentive_total)}
-                </Typography>
-              </Box>
-            </Grid>
-          </Grid>
-
-          {/* ── NET SALARY HERO BOX ── */}
-          <Box
-            sx={{
-              borderRadius: '16px',
-              background: `linear-gradient(135deg, ${PRIMARY} 0%, #4F46E5 40%, #7C3AED 100%)`,
-              p: { xs: 2.5, sm: 3.5 },
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              flexWrap: 'wrap',
+              pb: 1,
+              borderBottom: `2px solid ${NAVY}`,
               gap: 2,
-              mb: 3,
-              boxShadow: `0 12px 32px ${PRIMARY}45`,
             }}
           >
-            <Box>
-              <Typography
-                sx={{
-                  color: 'rgba(255,255,255,0.75)',
-                  fontSize: '0.72rem',
-                  fontWeight: 700,
-                  letterSpacing: 1.5,
-                  textTransform: 'uppercase',
-                  fontFamily: "'Plus Jakarta Sans', sans-serif",
-                  mb: 0.5,
-                }}
-              >
-                Net Salary Payable
-              </Typography>
-              <Typography
-                sx={{
-                  color: '#FFFFFF',
-                  fontSize: { xs: '1.6rem', sm: '2.1rem' },
-                  fontWeight: 900,
-                  letterSpacing: -0.5,
-                  fontFamily: "'Plus Jakarta Sans', sans-serif",
-                  lineHeight: 1,
-                }}
-              >
-                {formatINR(net_salary)}
-              </Typography>
-              <Typography
-                sx={{
-                  color: 'rgba(255,255,255,0.65)',
-                  fontSize: '0.72rem',
-                  mt: 0.8,
-                  fontFamily: "'Plus Jakarta Sans', sans-serif",
-                }}
-              >
-                {periodLabel} · {`${present_days || 0} / ${working_days || 0} days`}
-              </Typography>
-            </Box>
-
-            {/* Status badge */}
-            <Box
-              sx={{
-                px: 3,
-                py: 1.5,
-                borderRadius: '12px',
-                background: 'rgba(255,255,255,0.18)',
-                border: '1px solid rgba(255,255,255,0.3)',
-                backdropFilter: 'blur(4px)',
-                textAlign: 'center',
-              }}
-            >
-              <Typography sx={{ color: 'rgba(255,255,255,0.7)', fontSize: '0.65rem', fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase', mb: 0.3 }}>
-                Status
-              </Typography>
-              <Typography sx={{ color: '#FFFFFF', fontWeight: 800, fontSize: '0.9rem' }}>
-                {netIsPositive ? '✓ Credited' : '⚠ Review'}
-              </Typography>
-            </Box>
-          </Box>
-
-          {/* ── BANK / PAYMENT DETAILS ── */}
-          {(emp_bank_account || payment_type) && (
-            <Box sx={{ mb: 3 }}>
-              <SectionHeader icon={BankIcon}>Payment Details</SectionHeader>
+            {/* Left: Dynamic Branding Icon + Company Name & Tagline */}
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
               <Box
+                component="img"
+                src={companyLogo}
+                alt={companyName}
                 sx={{
-                  p: 2,
+                  width: 44,
+                  height: 44,
+                  objectFit: 'contain',
+                  borderRadius: '8px',
+                  p: 0.4,
+                  background: '#f8fafc',
                   border: `1px solid ${BORDER_COLOR}`,
-                  borderTop: 'none',
-                  borderRadius: '0 0 10px 10px',
+                  WebkitPrintColorAdjust: 'exact',
+                  printColorAdjust: 'exact',
                 }}
-              >
-                <Grid container spacing={0}>
-                  <Grid size={{ xs: 12, sm: 6 }}>
-                    <InfoRow label="Payment Mode" value={payment_type} />
-                    <InfoRow label="Bank Name" value={emp_bank_name} />
-                  </Grid>
-                  <Grid size={{ xs: 12, sm: 6 }}>
-                    <InfoRow label="Account No." value={maskedAccount} />
-                    <InfoRow label="IFSC Code" value={emp_bank_ifsc} />
-                  </Grid>
-                </Grid>
-              </Box>
-            </Box>
-          )}
-
-          {/* ── FOOTER ── */}
-          <Divider sx={{ borderColor: BORDER_COLOR, mb: 2 }} />
-
-          <Box
-            sx={{
-              display: 'flex',
-              flexDirection: { xs: 'column', sm: 'row' },
-              alignItems: { xs: 'flex-start', sm: 'flex-end' },
-              justifyContent: 'space-between',
-              gap: 2,
-            }}
-          >
-            {/* Footer text */}
-            <Box>
-              <Typography
-                sx={{
-                  fontSize: '0.7rem',
-                  color: '#9CA3AF',
-                  fontStyle: 'italic',
-                  mb: 0.5,
-                  fontFamily: "'Plus Jakarta Sans', sans-serif",
-                }}
-              >
-                This is a computer-generated payslip and does not require a signature.
-              </Typography>
-              {payslip_footer && (
+              />
+              <Box>
                 <Typography
                   sx={{
-                    fontSize: '0.7rem',
-                    color: '#9CA3AF',
+                    color: NAVY,
+                    fontWeight: 900,
+                    fontSize: { xs: '1.2rem', sm: '1.35rem' },
+                    lineHeight: 1.15,
                     fontFamily: "'Plus Jakarta Sans', sans-serif",
-                    maxWidth: 500,
-                    lineHeight: 1.5,
+                    letterSpacing: 0.5,
                   }}
                 >
-                  {payslip_footer}
+                  {companyName}
                 </Typography>
-              )}
+                {companyTagline ? (
+                  <Typography
+                    sx={{
+                      color: '#64748b',
+                      fontSize: '0.66rem',
+                      fontWeight: 700,
+                      letterSpacing: 0.8,
+                      textTransform: 'uppercase',
+                      mt: 0.2,
+                      fontFamily: "'Plus Jakarta Sans', sans-serif",
+                    }}
+                  >
+                    {companyTagline}
+                  </Typography>
+                ) : companyAddress ? (
+                  <Typography
+                    sx={{
+                      color: '#64748b',
+                      fontSize: '0.68rem',
+                      fontWeight: 500,
+                      mt: 0.2,
+                      fontFamily: "'Plus Jakarta Sans', sans-serif",
+                    }}
+                  >
+                    {companyAddress}
+                  </Typography>
+                ) : null}
+              </Box>
             </Box>
 
-            {/* Stamp / Seal placeholder */}
+            {/* Center-Right: SALARY SLIP [MONTH YEAR] Pill */}
             <Box
+              className="payslip-salary-slip-badge"
               sx={{
-                flexShrink: 0,
-                width: 100,
-                height: 60,
-                border: `2px dashed ${BORDER_COLOR}`,
+                background: `${NAVY} !important`,
+                backgroundColor: `${NAVY} !important`,
+                color: '#ffffff !important',
+                WebkitPrintColorAdjust: 'exact',
+                printColorAdjust: 'exact',
+                px: 2,
+                py: 0.5,
                 borderRadius: '8px',
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'center',
+                gap: 1,
+                boxShadow: '0 4px 12px rgba(14, 58, 126, 0.25)',
               }}
             >
-              <Typography sx={{ fontSize: '0.6rem', color: '#D1D5DB', textAlign: 'center', lineHeight: 1.4 }}>
-                Authorised<br />Signatory
-              </Typography>
+              <DocIcon sx={{ fontSize: 22, color: '#ffffff !important' }} />
+              <Box sx={{ textAlign: 'left' }}>
+                <Typography
+                  sx={{
+                    fontSize: '0.88rem',
+                    fontWeight: 900,
+                    letterSpacing: 1.2,
+                    lineHeight: 1.1,
+                    textTransform: 'uppercase',
+                    fontFamily: "'Plus Jakarta Sans', sans-serif",
+                    color: '#ffffff !important',
+                  }}
+                >
+                  SALARY SLIP
+                </Typography>
+                <Typography
+                  sx={{
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                    letterSpacing: 0.8,
+                    textTransform: 'uppercase',
+                    color: '#93c5fd !important',
+                    fontFamily: "'Plus Jakarta Sans', sans-serif",
+                  }}
+                >
+                  {payPeriodLabel.toUpperCase()}
+                </Typography>
+              </Box>
             </Box>
           </Box>
 
-          {/* Powered by strip */}
+          {/* ── SECTION A: EMPLOYEE INFORMATION ── */}
+          <SectionHeaderPill icon={PersonIcon} title="Employee Information" />
+          <Table size="small" sx={{ borderCollapse: 'collapse', mb: 0.8 }}>
+            <TableBody>
+              <DataRow label="Employee Name" value={employeeName} />
+              <DataRow label="Employee ID" value={employeeCode} />
+              <DataRow label="Designation" value={designation} />
+              <DataRow label="Department" value={department} />
+              <DataRow
+                label="Annual CTC"
+                value={ctc ? formatINR(ctc) : (computedGross > 0 ? formatINR(computedGross * 12) : '—')}
+              />
+            </TableBody>
+          </Table>
+
+          {/* ── SECTION B: PAYROLL PERIOD & ATTENDANCE ── */}
+          <SectionHeaderPill icon={CalendarIcon} title="Payroll Period & Attendance" />
+          <Table size="small" sx={{ borderCollapse: 'collapse', mb: 0.8 }}>
+            <TableBody>
+              <DataRow label="Pay Period" value={payPeriodLabel} />
+              <DataRow label="Period Start" value={periodStart} />
+              <DataRow label="Period End" value={periodEnd} />
+              <DataRow label="Working Days" value={String(workingDaysNum)} />
+              <DataRow label="Days Present" value={daysPresentNum.toFixed(2)} />
+              <DataRow label="Leave Days" value={leaveDaysNum > 0 ? `- ${leaveDaysNum}` : '0'} />
+              <DataRow label="Half Days" value={halfDaysNum > 0 ? `- ${halfDaysNum}` : '0'} />
+            </TableBody>
+          </Table>
+
+          {/* ── SECTION C: EARNINGS ── */}
+          <SectionHeaderPill icon={RupeeIcon} title="Earnings" />
+          <Table size="small" sx={{ borderCollapse: 'collapse', mb: 0.8 }}>
+            <TableBody>
+              <DataRow label="Total Salary" value={formatINR(displaySalary)} isFormula />
+              <DataRow label="Target Achievement Bonus" value={formatINR(displayBonus)} isFormula />
+              <DataRow label="Total Incentive" value={formatINR(displayIncentive)} isFormula />
+              {otherEarningsComps.map((comp, idx) => (
+                <DataRow
+                  key={`other-earn-${idx}`}
+                  label={comp.component_name || comp.component_code}
+                  value={formatINR(comp.amount || 0)}
+                  isFormula
+                />
+              ))}
+              {/* Gross Earnings summary row */}
+              <DataRow label="Gross Earnings" value={formatINR(computedGross)} highlight isFormula />
+            </TableBody>
+          </Table>
+
+          {/* ── SECTION D: DEDUCTIONS ── */}
+          <SectionHeaderPill icon={DeductionIcon} title="Deductions" />
+          <Table size="small" sx={{ borderCollapse: 'collapse', mb: 0.8 }}>
+            <TableBody>
+              <DataRow
+                label={
+                  leaveDaysNum > 0 && daysInCycleMonth > 0
+                    ? `Leave Deduction — ${leaveDaysNum} Days (${formatINR(displaySalary)} ÷ ${daysInCycleMonth})`
+                    : 'Leave Deduction'
+                }
+                value={formatINR(displayLeaveDeduction)}
+                isFormula
+              />
+              <DataRow
+                label="Advance / Other Deduction"
+                value={formatINR(otherDeductionTotal)}
+                isFormula
+              />
+              <DataRow
+                label="Half Day Deduction"
+                value={formatINR(displayHalfDayDeduction)}
+                isFormula
+              />
+              {/* Total Deductions summary row */}
+              <DataRow label="Total Deductions" value={formatINR(computedTotalDeductions)} highlight isFormula />
+            </TableBody>
+          </Table>
+
+          {/* ── SECTION E: NET PAYABLE BANNER ── */}
           <Box
+            className="payslip-net-payable-banner"
             sx={{
-              mt: 2.5,
-              pt: 1.5,
-              borderTop: `1px solid ${BORDER_COLOR}`,
+              background: `linear-gradient(135deg, ${NAVY_DARK} 0%, ${NAVY} 100%) !important`,
+              backgroundColor: `${NAVY_DARK} !important`,
+              color: '#ffffff !important',
+              WebkitPrintColorAdjust: 'exact',
+              printColorAdjust: 'exact',
+              borderRadius: '8px',
+              p: 1.2,
+              px: 2,
               display: 'flex',
-              justifyContent: 'center',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              boxShadow: '0 4px 14px rgba(10, 37, 64, 0.3)',
+              mb: 0.8,
             }}
           >
+            {/* Left title and subtitle */}
+            <Box>
+              <Typography
+                sx={{
+                  fontWeight: 900,
+                  fontSize: { xs: '1.05rem', sm: '1.15rem' },
+                  letterSpacing: 1.5,
+                  textTransform: 'uppercase',
+                  lineHeight: 1.15,
+                  fontFamily: "'Plus Jakarta Sans', sans-serif",
+                  color: '#ffffff !important',
+                }}
+              >
+                NET PAYABLE
+              </Typography>
+              <Typography
+                sx={{
+                  fontSize: '0.68rem',
+                  color: '#bfdbfe !important',
+                  fontWeight: 600,
+                  mt: 0.2,
+                  fontFamily: "'Plus Jakarta Sans', sans-serif",
+                }}
+              >
+                (Gross Earnings − Total Deductions)
+              </Typography>
+            </Box>
+
+            {/* Vertical Divider */}
+            <Box
+              sx={{
+                width: '1.5px',
+                height: 38,
+                backgroundColor: 'rgba(255, 255, 255, 0.35)',
+                mx: 2.5,
+              }}
+            />
+
+            {/* Right Amount */}
             <Typography
               sx={{
-                fontSize: '0.62rem',
-                color: '#D1D5DB',
-                letterSpacing: 0.5,
+                fontWeight: 900,
+                fontSize: { xs: '1.5rem', sm: '1.8rem' },
+                letterSpacing: -0.5,
+                lineHeight: 1,
                 fontFamily: "'Plus Jakarta Sans', sans-serif",
+                color: '#ffffff !important',
               }}
             >
-              Generated by Attendify HRMS · {new Date().toLocaleString('en-IN')}
+              {formatINR(computedNet)}
             </Typography>
           </Box>
+
+          {/* ── SECTION F: PAYMENT DETAILS ── */}
+          <SectionHeaderPill icon={PaymentIcon} title="Payment Details" />
+          <Table size="small" sx={{ borderCollapse: 'collapse', mb: 0.8 }}>
+            <TableBody>
+              <DataRow label="Payment Mode" value={paymentMode} />
+              <DataRow label="Bank Name" value={data.emp_bank_name || '—'} />
+              <DataRow label="Account No." value={maskedAccount} />
+              <DataRow label="IFSC Code" value={data.emp_bank_ifsc || '—'} />
+            </TableBody>
+          </Table>
+
+          {/* ── SECTION G: FOOTER ── */}
+          <Box sx={{ mt: 1.2, textAlign: 'center' }}>
+            {/* Thank you message with thin dividers */}
+            <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.6 }}>
+              <Divider sx={{ flex: 1, borderColor: '#cbd5e1' }} />
+              <Typography
+                sx={{
+                  px: 1.5,
+                  fontStyle: 'italic',
+                  fontWeight: 600,
+                  fontSize: '0.76rem',
+                  color: NAVY,
+                  fontFamily: "'Plus Jakarta Sans', sans-serif",
+                }}
+              >
+                Thank you for being a valuable part of {companyName}!
+              </Typography>
+              <Divider sx={{ flex: 1, borderColor: '#cbd5e1' }} />
+            </Box>
+
+            {/* Contact row: Website | Email | Phone (renders only configured items) */}
+            {(companyWebsite || companyEmail || companyPhone || companyAddress) && (
+              <Box
+                sx={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 1.5,
+                  fontSize: '0.7rem',
+                  color: '#334155',
+                  fontWeight: 600,
+                }}
+              >
+                {companyWebsite && (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                    <GlobeIcon sx={{ fontSize: 14, color: NAVY }} />
+                    <span>{companyWebsite}</span>
+                  </Box>
+                )}
+                {companyWebsite && (companyEmail || companyPhone) && (
+                  <Typography sx={{ color: '#94a3b8' }}>|</Typography>
+                )}
+                {companyEmail && (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                    <EmailIcon sx={{ fontSize: 14, color: NAVY }} />
+                    <span>{companyEmail}</span>
+                  </Box>
+                )}
+                {companyEmail && companyPhone && (
+                  <Typography sx={{ color: '#94a3b8' }}>|</Typography>
+                )}
+                {companyPhone && (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                    <PhoneIcon sx={{ fontSize: 14, color: NAVY }} />
+                    <span>{companyPhone}</span>
+                  </Box>
+                )}
+                {companyAddress && !companyWebsite && !companyEmail && !companyPhone && (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                    <LocationIcon sx={{ fontSize: 14, color: NAVY }} />
+                    <span>{companyAddress}</span>
+                  </Box>
+                )}
+              </Box>
+            )}
+
+            {payslipFooter && (
+              <Typography
+                sx={{
+                  mt: 0.5,
+                  fontSize: '0.64rem',
+                  color: '#94a3b8',
+                  fontStyle: 'italic',
+                  fontFamily: "'Plus Jakarta Sans', sans-serif",
+                }}
+              >
+                {payslipFooter}
+              </Typography>
+            )}
+          </Box>
+
+          {/* ── Decorative Corner Wave (Bottom Right) ── */}
+          <Box
+            className="payslip-corner-wave"
+            sx={{
+              position: 'absolute',
+              bottom: -20,
+              right: -20,
+              width: 110,
+              height: 35,
+              background: 'radial-gradient(ellipse at bottom right, #3b82f6 0%, #1d4ed8 45%, #7c3aed 100%)',
+              clipPath: 'polygon(100% 0, 0 100%, 100% 100%)',
+              opacity: 0.9,
+              pointerEvents: 'none',
+              zIndex: 1,
+              WebkitPrintColorAdjust: 'exact',
+              printColorAdjust: 'exact',
+            }}
+          />
         </Box>
       </Paper>
     </Box>

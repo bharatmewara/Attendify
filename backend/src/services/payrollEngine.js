@@ -176,6 +176,7 @@ async function getAttendanceSummary(employeeId, periodStart, periodEnd) {
 
 /**
  * Fetch approved incentives total for an employee in a payroll period.
+ * Strictly adheres to performance month & year (regardless of approval date).
  *
  * @param {number} employeeId
  * @param {number} companyId
@@ -190,15 +191,60 @@ async function getApprovedIncentives(employeeId, companyId, periodStart, periodE
      WHERE employee_id = $1
        AND company_id  = $2
        AND status      = 'approved'
-       AND approved_at IS NOT NULL
-       AND (
-         (approved_at::date BETWEEN $3 AND $4)
-         OR
-         (submitted_at::date BETWEEN $3 AND $4 AND status = 'approved')
-       )`,
-    [employeeId, companyId, periodStart, periodEnd],
+       AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = EXTRACT(MONTH FROM $3::date)::int
+       AND COALESCE(performance_year,  EXTRACT(YEAR  FROM submitted_at)::int) = EXTRACT(YEAR  FROM $3::date)::int`,
+    [employeeId, companyId, periodStart],
   );
   return Number(result.rows[0]?.total ?? 0);
+}
+
+/**
+ * Fetch target achievement bonus for an employee in a payroll period.
+ *
+ * @param {number} employeeId
+ * @param {number} companyId
+ * @param {string} periodStart
+ * @param {number} baseSalary
+ * @returns {number}
+ */
+async function getTargetAchievementBonus(employeeId, companyId, periodStart, baseSalary = 0) {
+  try {
+    const cycleMonth = new Date(periodStart).getMonth() + 1;
+    const cycleYear = new Date(periodStart).getFullYear();
+
+    // Query sales total for this employee in this performance period
+    const salesRes = await query(
+      `SELECT COALESCE(SUM(price), 0) AS sales_total
+       FROM incentive_submissions
+       WHERE employee_id = $1
+         AND company_id  = $2
+         AND status      = 'approved'
+         AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $3::int
+         AND COALESCE(performance_year,  EXTRACT(YEAR  FROM submitted_at)::int) = $4::int`,
+      [employeeId, companyId, cycleMonth, cycleYear],
+    );
+    const salesTotal = Number(salesRes.rows[0]?.sales_total || 0);
+
+    const tierResult = await query(
+      `SELECT min_sales_amount, target_total_salary
+       FROM company_sales_target_tiers
+       WHERE company_id = $1
+         AND is_active = TRUE
+         AND min_sales_amount <= $2
+       ORDER BY min_sales_amount DESC
+       LIMIT 1`,
+      [companyId, salesTotal],
+    );
+
+    if (tierResult.rows.length > 0) {
+      const targetTotalSalary = Number(tierResult.rows[0].target_total_salary || 0);
+      return Math.max(0, targetTotalSalary - baseSalary);
+    }
+    return 0;
+  } catch (err) {
+    console.warn('[payrollEngine] getTargetAchievementBonus error:', err.message);
+    return 0;
+  }
 }
 
 /**
@@ -370,6 +416,28 @@ export async function calculateEmployeePayroll({
     });
   }
 
+  // Target Achievement Bonus
+  const bonusTotal = await getTargetAchievementBonus(employeeId, companyId, periodStart, basicMonthly || grossSalary);
+  const hasBonusComp = proratedEarnings.some(c => c.component_code?.toLowerCase() === 'bonus' || c.component_name?.toLowerCase().includes('target achievement'));
+  if (!hasBonusComp && bonusTotal > 0) {
+    proratedEarnings.push({
+      component_id: 'auto_bonus',
+      component_name: 'Target Achievement Bonus',
+      component_code: 'BONUS',
+      component_type: 'earning',
+      calculation_type: 'dynamic',
+      is_taxable: true,
+      amount: Math.round(bonusTotal * 100) / 100,
+      sort_order: 97
+    });
+  } else if (hasBonusComp && bonusTotal > 0) {
+    proratedEarnings.forEach(c => {
+      if (c.component_code?.toLowerCase() === 'bonus' || c.component_name?.toLowerCase().includes('target achievement')) {
+        c.amount = Math.round(bonusTotal * 100) / 100;
+      }
+    });
+  }
+
   // 10. Calculate penalties and leave deductions
   const latePenalty       = Number(shiftPenalties.late_penalty_per_minute || 0) * lateMinutes;
   const earlyLeavePenalty = Number(shiftPenalties.early_leave_penalty_per_minute || 0) * earlyLeaveMin;
@@ -415,6 +483,7 @@ export async function calculateEmployeePayroll({
     overtime_minutes: attendance.total_overtime_minutes ?? 0,
     basic_earned: Math.round(basicEarned * 100) / 100,
     incentive_total: incentiveTotal,
+    bonus_total: Math.round(bonusTotal * 100) / 100,
     overtime_amount: Math.round(overtimeAmount * 100) / 100,
     total_earnings: Math.round(totalEarnings * 100) / 100,
     total_deductions: Math.round((totalDeductions + leaveDeduction + latePenalty + earlyLeavePenalty) * 100) / 100,
@@ -495,7 +564,7 @@ export async function runPayrollCycle(cycleId, companyId, periodStart, periodEnd
            company_id, cycle_id, employee_id, assignment_id,
            working_days, present_days, absent_days, paid_leave_days,
            unpaid_leave_days, late_minutes, overtime_minutes,
-           basic_earned, total_earnings, incentive_total, overtime_amount,
+           basic_earned, total_earnings, incentive_total, bonus_total, overtime_amount,
            total_deductions, leave_deduction, late_penalty,
            gross_salary, net_salary,
            earnings_snapshot, deductions_snapshot, attendance_snapshot,
@@ -504,11 +573,11 @@ export async function runPayrollCycle(cycleId, companyId, periodStart, periodEnd
            $1, $2, $3, $4,
            $5, $6, $7, $8,
            $9, $10, $11,
-           $12, $13, $14, $15,
-           $16, $17, $18,
-           $19, $20,
-           $21, $22, $23,
-           'draft', $24, now(), now()
+           $12, $13, $14, $15, $16,
+           $17, $18, $19,
+           $20, $21,
+           $22, $23, $24,
+           'draft', $25, now(), now()
          )
          ON CONFLICT (cycle_id, employee_id) DO UPDATE SET
            assignment_id        = EXCLUDED.assignment_id,
@@ -522,6 +591,7 @@ export async function runPayrollCycle(cycleId, companyId, periodStart, periodEnd
            basic_earned         = EXCLUDED.basic_earned,
            total_earnings       = EXCLUDED.total_earnings,
            incentive_total      = EXCLUDED.incentive_total,
+           bonus_total          = EXCLUDED.bonus_total,
            overtime_amount      = EXCLUDED.overtime_amount,
            total_deductions     = EXCLUDED.total_deductions,
            leave_deduction      = EXCLUDED.leave_deduction,
@@ -539,7 +609,7 @@ export async function runPayrollCycle(cycleId, companyId, periodStart, periodEnd
           companyId, cycleId, emp.id, calc.assignment_id,
           calc.working_days, calc.present_days, calc.absent_days, calc.paid_leave_days,
           calc.unpaid_leave_days, calc.late_minutes, calc.overtime_minutes,
-          calc.basic_earned, calc.total_earnings, calc.incentive_total, calc.overtime_amount,
+          calc.basic_earned, calc.total_earnings, calc.incentive_total, calc.bonus_total || 0, calc.overtime_amount,
           calc.total_deductions, calc.leave_deduction, calc.late_penalty,
           calc.gross_salary_paid, calc.net_salary,
           JSON.stringify(calc.earnings_snapshot),

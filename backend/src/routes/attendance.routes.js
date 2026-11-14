@@ -66,9 +66,9 @@ const getDateKeyInOffset = (date = new Date(), offset = ATTENDANCE_TZ_OFFSET) =>
 const normalizeWorkDate = (value) => {
   if (!value) return null;
   if (value instanceof Date) {
-    const year = value.getUTCFullYear();
-    const month = String(value.getUTCMonth() + 1).padStart(2, '0');
-    const day = String(value.getUTCDate()).padStart(2, '0');
+    const year = value.getFullYear();
+    const month = String(value.getMonth() + 1).padStart(2, '0');
+    const day = String(value.getDate()).padStart(2, '0');
     return `${year}-${month}-${day}`;
   }
 
@@ -76,15 +76,6 @@ const normalizeWorkDate = (value) => {
   const isoMatch = raw.match(/^(\d{4}-\d{2}-\d{2})/);
   if (isoMatch) return isoMatch[1];
   return raw;
-};
-
-const getPreviousWorkDate = (workDate) => {
-  const normalized = normalizeWorkDate(workDate);
-  if (!normalized) return null;
-  const [year, month, day] = normalized.split('-').map(Number);
-  const date = new Date(year, month - 1, day);
-  date.setDate(date.getDate() - 1);
-  return normalizeWorkDate(date);
 };
 
 const combineDateTime = (workDate, time) => {
@@ -168,22 +159,13 @@ const syncApprovedRegularizations = async (companyId, employeeId, startDate, end
     const punchOutAt = regularization.punch_out_time ? combineDateTime(normalizedWorkDate, regularization.punch_out_time) : null;
     const totalHours = (punchInAt && punchOutAt) ? ((punchOutAt - punchInAt) / (1000 * 60 * 60)).toFixed(2) : null;
     const shift = await getShiftForWorkDate(regularization.employee_id, normalizedWorkDate, regularization.company_id);
-    const resolvedStatus = resolveAttendanceStatusFromShift(shift, totalHours);
-    const erNote = `Attendance ER approved: ${regularization.reason}`;
-    const previousWorkDate = getPreviousWorkDate(normalizedWorkDate);
 
-    if (previousWorkDate) {
-      await query(
-        `DELETE FROM attendance_records
-         WHERE employee_id = $1::int
-           AND company_id = $2::int
-           AND work_date = $3::date
-           AND notes = $4::text
-           AND punch_in_time IS NULL
-           AND punch_out_time IS NULL
-           AND total_hours IS NULL`,
-        [regularization.employee_id, regularization.company_id, previousWorkDate, erNote],
-      );
+    let resolvedStatus = resolveAttendanceStatusFromShift(shift, totalHours);
+    let erNote = `Attendance ER approved: ${regularization.reason}`;
+
+    if (regularization.request_type === 'on_duty') {
+      resolvedStatus = regularization.is_half_day ? 'half_day' : 'on_duty';
+      erNote = `On Duty (OD) approved: ${regularization.od_purpose || regularization.reason || 'Client Visit'}${regularization.od_location ? ` at ${regularization.od_location}` : ''}`;
     }
 
     await query(
@@ -218,6 +200,43 @@ const syncApprovedRegularizations = async (companyId, employeeId, startDate, end
   }
 };
 
+async function isHolidayOrLeaveOrWeeklyOff(companyId, employeeId, dateStr, shift) {
+  try {
+    const holidayRes = await query(
+      `SELECT id FROM holidays WHERE company_id = $1::int AND holiday_date = $2::date LIMIT 1`,
+      [companyId, dateStr],
+    );
+    if (holidayRes.rows.length > 0) return true;
+
+    const leaveRes = await query(
+      `SELECT id FROM leave_requests
+       WHERE company_id = $1::int
+         AND employee_id = $2::int
+         AND status = 'approved'
+         AND $3::date BETWEEN start_date AND end_date
+       LIMIT 1`,
+      [companyId, employeeId, dateStr],
+    );
+    if (leaveRes.rows.length > 0) return true;
+
+    if (shift && shift.working_days) {
+      const days = typeof shift.working_days === 'string' ? JSON.parse(shift.working_days) : shift.working_days;
+      if (Array.isArray(days) && days.length > 0) {
+        const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+        const dateObj = new Date(dateStr);
+        const currentDayName = dayNames[dateObj.getDay()];
+        const isWorking = days.some(
+          (d) => String(d).toLowerCase() === currentDayName.toLowerCase() || Number(d) === dateObj.getDay(),
+        );
+        if (!isWorking) return true;
+      }
+    }
+  } catch (err) {
+    console.error('isHolidayOrLeaveOrWeeklyOff error:', err.message);
+  }
+  return false;
+}
+
 // Punch in
 router.post('/punch-in', authenticate, tenantIsolation, enforceOfficePunchIpForEmployee, async (req, res) => {
   const { location } = req.body;
@@ -245,35 +264,67 @@ router.post('/punch-in', authenticate, tenantIsolation, enforceOfficePunchIpForE
     const shift = await getShiftForWorkDate(employeeId, today, req.companyId);
     const punchInTime = new Date();
     let lateMinutes = 0;
+    let status = 'present';
+    let hlApplied = false;
 
     if (shift) {
       const [hours, minutes] = shift.start_time.split(':');
       const shiftStart = new Date();
-      shiftStart.setHours(parseInt(hours), parseInt(minutes), 0, 0);
-      const graceTime = new Date(shiftStart.getTime() + shift.grace_period_minutes * 60000);
+      shiftStart.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
+      const graceMinutes = Number(shift.grace_period_minutes || 0);
+      const graceTime = new Date(shiftStart.getTime() + graceMinutes * 60000);
 
-      if (punchInTime > graceTime) {
-        lateMinutes = Math.floor((punchInTime - graceTime) / 60000);
-      }
+      // Check-in within grace: present, 0 late minutes
+      if (punchInTime <= graceTime) {
+        lateMinutes = 0;
+        status = 'present';
+        hlApplied = false;
+      } else {
+        // Check-in past grace: calculate lateness strictly from shift start
+        lateMinutes = Math.floor((punchInTime - shiftStart) / 60000);
 
-      // Max Punch-in Time Check
-      if (shift.max_punch_in_time) {
-        const [maxH, maxM] = shift.max_punch_in_time.split(':');
-        const maxPunchIn = new Date();
-        maxPunchIn.setHours(parseInt(maxH), parseInt(maxM), 0, 0);
-        if (punchInTime > maxPunchIn) {
-          return res.status(400).json({ message: `Punch-in allowed only before ${shift.max_punch_in_time}` });
+        let thresholdCrossed = false;
+
+        // Max Punch-in Time Check
+        if (shift.max_punch_in_time) {
+          const [maxH, maxM] = shift.max_punch_in_time.split(':');
+          const maxPunchIn = new Date();
+          maxPunchIn.setHours(parseInt(maxH, 10), parseInt(maxM, 10), 0, 0);
+          if (punchInTime > maxPunchIn) {
+            thresholdCrossed = true;
+          }
+        }
+
+        // Late threshold for HL in minutes
+        const hlThreshold = Number(shift.late_threshold_for_hl_minutes || 0);
+        if (hlThreshold > 0 && lateMinutes >= hlThreshold) {
+          thresholdCrossed = true;
+        }
+
+        if (thresholdCrossed) {
+          const isOffOrLeave = await isHolidayOrLeaveOrWeeklyOff(req.companyId, employeeId, today, shift);
+          if (!isOffOrLeave) {
+            status = 'half_day';
+            hlApplied = true;
+          }
         }
       }
     }
 
     const result = await query(
-      `INSERT INTO attendance_records (employee_id, company_id, work_date, punch_in_time, late_minutes, status, source, punch_in_location)
-       VALUES ($1::int, $2::int, $3::date, $4::timestamptz, $5::int, 'present', 'web', $6::text)
+      `INSERT INTO attendance_records (
+         employee_id, company_id, work_date, punch_in_time, late_minutes, status, hl_applied, source, punch_in_location
+       )
+       VALUES ($1::int, $2::int, $3::date, $4::timestamptz, $5::int, $6, $7::boolean, 'web', $8::text)
        ON CONFLICT (employee_id, work_date) 
-       DO UPDATE SET punch_in_time = EXCLUDED.punch_in_time, late_minutes = EXCLUDED.late_minutes, punch_in_location = EXCLUDED.punch_in_location, status = 'present'
+       DO UPDATE SET
+         punch_in_time = EXCLUDED.punch_in_time,
+         late_minutes = EXCLUDED.late_minutes,
+         punch_in_location = EXCLUDED.punch_in_location,
+         status = EXCLUDED.status,
+         hl_applied = EXCLUDED.hl_applied
        RETURNING *`,
-      [employeeId, req.companyId, today, punchInTime, lateMinutes, location]
+      [employeeId, req.companyId, today, punchInTime, lateMinutes, status, hlApplied, location]
     );
 
     await logAudit({
@@ -327,7 +378,7 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
     if (shift) {
       const [hours, minutes] = shift.end_time.split(':');
       const shiftEnd = new Date();
-      shiftEnd.setHours(parseInt(hours), parseInt(minutes), 0, 0);
+      shiftEnd.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
 
       if (punchOutTime < shiftEnd) {
         earlyLeaveMinutes = Math.floor((shiftEnd - punchOutTime) / 60000);
@@ -335,14 +386,29 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
     }
 
     // Determine status based on hours rules
-    const finalStatus = resolveAttendanceStatusFromShift(shift, totalHours);
+    let finalStatus = resolveAttendanceStatusFromShift(shift, totalHours);
+
+    // INVARIANT: Punch-out must NEVER silently revert an applied HL/Half-Day back to Present
+    let hlApplied = Boolean(existing.rows[0].hl_applied);
+    if (existing.rows[0].status === 'half_day' || hlApplied) {
+      if (finalStatus !== 'absent') {
+        finalStatus = 'half_day';
+      }
+      hlApplied = true;
+    }
 
     const result = await query(
       `UPDATE attendance_records 
-       SET punch_out_time = $1::timestamptz, total_hours = $2::decimal, early_leave_minutes = $3::int, punch_out_location = $4::text, status = $5, updated_at = NOW()
-       WHERE employee_id = $6::int AND work_date = $7::date
+       SET punch_out_time = $1::timestamptz,
+           total_hours = $2::decimal,
+           early_leave_minutes = $3::int,
+           punch_out_location = $4::text,
+           status = $5,
+           hl_applied = $6::boolean,
+           updated_at = NOW()
+       WHERE employee_id = $7::int AND work_date = $8::date
        RETURNING *`,
-      [punchOutTime, totalHours, earlyLeaveMinutes, location, finalStatus, employeeId, today]
+      [punchOutTime, totalHours, earlyLeaveMinutes, location, finalStatus, hlApplied, employeeId, today]
     );
 
     await logAudit({
@@ -542,9 +608,18 @@ router.get('/summary', authenticate, tenantIsolation, async (req, res) => {
 router.get('/regularization-requests', authenticate, tenantIsolation, async (req, res) => {
   try {
     let queryText = `
-      SELECT arr.*, e.first_name, e.last_name, e.employee_code
+      SELECT 
+        arr.*, 
+        e.first_name, 
+        e.last_name, 
+        e.employee_code,
+        ar.punch_in_time AS original_punch_in,
+        ar.punch_out_time AS original_punch_out,
+        ar.status AS original_status,
+        ar.total_hours AS original_total_hours
       FROM attendance_regularization_requests arr
       JOIN employees e ON arr.employee_id = e.id
+      LEFT JOIN attendance_records ar ON ar.employee_id = arr.employee_id AND ar.work_date = arr.work_date
       WHERE ($1::int IS NULL OR arr.company_id = $1)
     `;
     const params = [req.companyId];
@@ -569,16 +644,26 @@ router.get('/regularization-requests', authenticate, tenantIsolation, async (req
 
 // Create attendance regularization request
 router.post('/regularization-requests', authenticate, authorize('employee'), tenantIsolation, async (req, res) => {
-  const { work_date, punch_in_time, punch_out_time, reason } = req.body;
+  const {
+    work_date,
+    punch_in_time,
+    punch_out_time,
+    reason,
+    request_type = 'attendance_correction',
+    od_location = null,
+    od_purpose = null,
+    is_half_day = false,
+  } = req.body;
 
   try {
-    if (!work_date || !reason) {
-      return res.status(400).json({ message: 'work_date and reason are required' });
+    const finalReason = reason || od_purpose || (request_type === 'on_duty' ? 'On Duty Visit' : null);
+    if (!work_date || !finalReason) {
+      return res.status(400).json({ message: 'work_date and reason/purpose are required' });
     }
 
     const today = getDateKeyInOffset(new Date());
-    if (work_date > today) {
-      return res.status(400).json({ message: 'ER request can only be raised for past or current dates' });
+    if (work_date > today && request_type !== 'on_duty') {
+      return res.status(400).json({ message: 'Attendance regularization can only be raised for past or current dates' });
     }
 
     if (punch_in_time && punch_out_time && combineDateTime(work_date, punch_out_time) <= combineDateTime(work_date, punch_in_time)) {
@@ -600,21 +685,32 @@ router.post('/regularization-requests', authenticate, authorize('employee'), ten
     );
 
     if (duplicateCheck.rows.length > 0) {
-      return res.status(400).json({ message: 'A pending ER request already exists for this date' });
+      return res.status(400).json({ message: 'A pending request already exists for this date' });
     }
 
     const result = await query(
       `INSERT INTO attendance_regularization_requests (
-         employee_id, company_id, work_date, punch_in_time, punch_out_time, reason
-       ) VALUES ($1::int, $2::int, $3::date, $4::time, $5::time, $6::text)
+         employee_id, company_id, work_date, punch_in_time, punch_out_time, reason, request_type, od_location, od_purpose, is_half_day
+       ) VALUES ($1::int, $2::int, $3::date, $4::time, $5::time, $6::text, $7::varchar(50), $8::text, $9::text, $10::boolean)
        RETURNING *`,
-      [employeeId, req.companyId, work_date, punch_in_time || null, punch_out_time || null, reason],
+      [
+        employeeId,
+        req.companyId,
+        work_date,
+        punch_in_time || null,
+        punch_out_time || null,
+        finalReason,
+        request_type || 'attendance_correction',
+        od_location || null,
+        od_purpose || null,
+        Boolean(is_half_day),
+      ],
     );
 
     await logAudit({
       companyId: req.companyId,
       userId: req.user.id,
-      action: 'CREATE_ATTENDANCE_ER',
+      action: request_type === 'on_duty' ? 'CREATE_ON_DUTY_REQUEST' : 'CREATE_ATTENDANCE_ER',
       entityType: 'attendance_regularization',
       entityId: result.rows[0].id,
       newValues: result.rows[0],
@@ -633,11 +729,12 @@ router.post('/regularization-requests', authenticate, authorize('employee'), ten
 
       const adminEmails = await getCompanyAdminEmails(req.companyId);
 
+      const reqTypeLabel = request_type === 'on_duty' ? 'On Duty (OD)' : 'Attendance Regularization (AR)';
       if (employee?.email) {
         await sendEmail({
           to: employee.email,
-          subject: `ER request submitted for ${work_date}`,
-          text: `Hi ${employee.first_name},\n\nYour attendance regularization request has been submitted.\n\nWork Date: ${work_date}\nPunch In: ${punch_in_time || 'Not provided'}\nPunch Out: ${punch_out_time || 'Not provided'}\nReason: ${reason}\nStatus: Pending`,
+          subject: `${reqTypeLabel} request submitted for ${work_date}`,
+          text: `Hi ${employee.first_name},\n\nYour ${reqTypeLabel} request has been submitted.\n\nWork Date: ${work_date}\nType: ${reqTypeLabel}\nPunch In: ${punch_in_time || 'Not provided'}\nPunch Out: ${punch_out_time || 'Not provided'}\nReason/Purpose: ${finalReason}\nStatus: Pending`,
           companyId: req.companyId,
         });
       }
@@ -645,13 +742,13 @@ router.post('/regularization-requests', authenticate, authorize('employee'), ten
       if (adminEmails && employee) {
         await sendEmail({
           to: adminEmails,
-          subject: `ER request submitted: ${employee.first_name} ${employee.last_name}`,
-          text: `An attendance regularization request has been submitted.\n\nEmployee: ${employee.first_name} ${employee.last_name} (${employee.email})\nWork Date: ${work_date}\nPunch In: ${punch_in_time || 'Not provided'}\nPunch Out: ${punch_out_time || 'Not provided'}\nReason: ${reason}`,
+          subject: `${reqTypeLabel} request: ${employee.first_name} ${employee.last_name}`,
+          text: `A new ${reqTypeLabel} request has been submitted.\n\nEmployee: ${employee.first_name} ${employee.last_name} (${employee.email})\nWork Date: ${work_date}\nType: ${reqTypeLabel}\nPunch In: ${punch_in_time || 'Not provided'}\nPunch Out: ${punch_out_time || 'Not provided'}\nReason/Purpose: ${finalReason}`,
           companyId: req.companyId,
         });
       }
     } catch (emailError) {
-      console.error('ER request email send failed', emailError);
+      console.error('ER/OD request email send failed', emailError);
     }
 
     res.status(201).json(result.rows[0]);
@@ -662,7 +759,7 @@ router.post('/regularization-requests', authenticate, authorize('employee'), ten
 
 // Approve or reject attendance regularization request
 router.put('/regularization-requests/:id', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, async (req, res) => {
-  const { status, rejection_reason } = req.body;
+  const { status, rejection_reason, admin_remarks } = req.body;
 
   try {
     if (!['approved', 'rejected'].includes(status)) {
@@ -677,20 +774,20 @@ router.put('/regularization-requests/:id', authenticate, authorize('company_admi
     );
 
     if (requestResult.rows.length === 0) {
-      return res.status(404).json({ message: 'ER request not found' });
+      return res.status(404).json({ message: 'Request not found' });
     }
 
     const regularization = requestResult.rows[0];
     if (!regularization.work_date) {
-      return res.status(400).json({ message: 'Invalid work_date in ER request' });
+      return res.status(400).json({ message: 'Invalid work_date in request' });
     }
     const normalizedWorkDate = normalizeWorkDate(regularization.work_date);
     if (regularization.status !== 'pending') {
-      return res.status(400).json({ message: 'Only pending ER requests can be updated' });
+      return res.status(400).json({ message: 'Only pending requests can be updated' });
     }
 
-    if (status === 'rejected' && !rejection_reason) {
-      return res.status(400).json({ message: 'rejection_reason is required when rejecting an ER request' });
+    if (status === 'rejected' && !rejection_reason && !admin_remarks) {
+      return res.status(400).json({ message: 'rejection_reason is required when rejecting a request' });
     }
 
     if (status === 'approved') {
@@ -698,7 +795,14 @@ router.put('/regularization-requests/:id', authenticate, authorize('company_admi
       const punchOutAt = regularization.punch_out_time ? combineDateTime(normalizedWorkDate, regularization.punch_out_time) : null;
       const totalHours = (punchInAt && punchOutAt) ? ((punchOutAt - punchInAt) / (1000 * 60 * 60)).toFixed(2) : null;
       const shift = await getShiftForWorkDate(regularization.employee_id, normalizedWorkDate, regularization.company_id);
-      const resolvedStatus = resolveAttendanceStatusFromShift(shift, totalHours);
+
+      let resolvedStatus = resolveAttendanceStatusFromShift(shift, totalHours);
+      let erNote = `Attendance ER approved: ${regularization.reason}`;
+
+      if (regularization.request_type === 'on_duty') {
+        resolvedStatus = regularization.is_half_day ? 'half_day' : 'on_duty';
+        erNote = `On Duty (OD) approved: ${regularization.od_purpose || regularization.reason || 'Client Visit'}${regularization.od_location ? ` at ${regularization.od_location}` : ''}`;
+      }
 
       await query(
         `INSERT INTO attendance_records (
@@ -725,28 +829,30 @@ router.put('/regularization-requests/:id', authenticate, authorize('company_admi
           punchOutAt,
           totalHours,
           resolvedStatus,
-          `Attendance ER approved: ${regularization.reason}`,
+          erNote,
           req.user.id,
         ],
       );
     }
 
+    const finalRejectionReason = rejection_reason || (status === 'rejected' ? admin_remarks : null);
     const updateResult = await query(
       `UPDATE attendance_regularization_requests
        SET status = $1,
            rejection_reason = $2,
-           approved_by = $3,
+           admin_remarks = $3,
+           approved_by = $4,
            approved_at = NOW(),
            updated_at = NOW()
-       WHERE id = $4
+       WHERE id = $5
        RETURNING *`,
-      [status, status === 'rejected' ? rejection_reason : null, req.user.id, req.params.id],
+      [status, finalRejectionReason, admin_remarks || null, req.user.id, req.params.id],
     );
 
     await logAudit({
       companyId: req.companyId,
       userId: req.user.id,
-      action: status === 'approved' ? 'APPROVE_ATTENDANCE_ER' : 'REJECT_ATTENDANCE_ER',
+      action: status === 'approved' ? 'APPROVE_ATTENDANCE_REQUEST' : 'REJECT_ATTENDANCE_REQUEST',
       entityType: 'attendance_regularization',
       entityId: Number(req.params.id),
       newValues: updateResult.rows[0],

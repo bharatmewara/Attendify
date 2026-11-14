@@ -188,7 +188,10 @@ export async function getAttendanceSummaryService({
       COUNT(*) FILTER (WHERE ar.status = 'absent')::int AS absent_count,
       COUNT(*) FILTER (WHERE ar.status = 'on_leave')::int AS leave_count,
       COUNT(*) FILTER (WHERE ar.status = 'half_day')::int AS half_day_count,
+      COUNT(*) FILTER (WHERE ar.status = 'on_duty')::int AS od_count,
       COUNT(*) FILTER (WHERE ar.late_minutes > 0)::int AS late_count,
+      COUNT(*) FILTER (WHERE ar.punch_in_time IS NOT NULL AND ar.punch_out_time IS NULL AND ar.work_date < CURRENT_DATE)::int AS missing_punch_count,
+      COUNT(DISTINCT ar.work_date)::int AS working_days_count,
       COALESCE(SUM(ar.late_minutes), 0)::int AS total_late_minutes,
       COALESCE(SUM(ar.total_hours), 0)::decimal(10,2) AS total_hours
     FROM attendance_records ar
@@ -204,7 +207,10 @@ export async function getAttendanceSummaryService({
     absent_count: 0,
     leave_count: 0,
     half_day_count: 0,
+    od_count: 0,
     late_count: 0,
+    missing_punch_count: 0,
+    working_days_count: 0,
     total_late_minutes: 0,
     total_hours: 0,
   };
@@ -248,13 +254,22 @@ export async function getAttendanceSummaryService({
     eligibleCount = Number(eligibleRes.rows[0]?.count || 0);
   }
 
-  const workingCount = Number(counts.present_count || 0) + Number(counts.half_day_count || 0) + Number(counts.absent_count || 0);
+  const odCount = Number(counts.od_count || 0);
+  const presentCount = Number(counts.present_count || 0);
+  const halfDayCount = Number(counts.half_day_count || 0);
+  const absentCount = Number(counts.absent_count || 0);
+
+  const workingCount = presentCount + halfDayCount + absentCount + odCount;
+  const presentEquivalent = presentCount + odCount + (halfDayCount * 0.5);
+
   const attendancePercentage = workingCount > 0
-    ? Math.round(((Number(counts.present_count || 0) + Number(counts.half_day_count || 0) * 0.5) / workingCount) * 100)
-    : (eligibleCount > 0 && counts.present_count > 0 ? Math.round((counts.present_count / eligibleCount) * 100) : 0);
+    ? Math.round((presentEquivalent / workingCount) * 100)
+    : (eligibleCount > 0 && (presentCount + odCount) > 0 ? Math.round(((presentCount + odCount) / eligibleCount) * 100) : 0);
 
   return {
     ...counts,
+    on_duty_count: odCount,
+    working_days: Number(counts.working_days_count || 0),
     eligible_count: eligibleCount,
     total_eligible: eligibleCount,
     attendance_percentage: attendancePercentage,
@@ -393,6 +408,7 @@ export async function getDayWiseGroupedAttendanceService({
       ar.late_minutes,
       ar.early_leave_minutes,
       ar.status,
+      ar.hl_applied,
       ar.notes,
       e.first_name,
       e.last_name,
@@ -434,6 +450,7 @@ export async function getDayWiseGroupedAttendanceService({
       ar.late_minutes,
       ar.early_leave_minutes,
       ar.status,
+      ar.hl_applied,
       ar.notes,
       e.first_name,
       e.last_name,
@@ -463,11 +480,15 @@ export async function getDayWiseGroupedAttendanceService({
         late: 0,
         half_day: 0,
         on_leave: 0,
+        on_duty: 0,
+        missing_punch: 0,
         total_records: 0,
       },
       employees: [],
     });
   }
+
+  const todayStr = new Date().toISOString().split('T')[0];
 
   for (const row of recordsResult.rows) {
     const dKey = normalizeDateKey(row.work_date);
@@ -485,9 +506,14 @@ export async function getDayWiseGroupedAttendanceService({
     else if (s === 'absent') group.summary.absent += 1;
     else if (s === 'on_leave') group.summary.on_leave += 1;
     else if (s === 'half_day') group.summary.half_day += 1;
+    else if (s === 'on_duty') group.summary.on_duty += 1;
 
     if (Number(row.late_minutes || 0) > 0) {
       group.summary.late += 1;
+    }
+
+    if (row.punch_in_time && !row.punch_out_time && dKey < todayStr) {
+      group.summary.missing_punch += 1;
     }
   }
 
@@ -499,7 +525,6 @@ export async function getDayWiseGroupedAttendanceService({
     departmentId,
   });
 
-  const todayStr = new Date().toISOString().split('T')[0];
   const formattedGroups = Array.from(groupsMap.values()).map(g => {
     const present = g.summary?.present || 0;
     const totalEligible = overallSummary?.eligible_count || g.employees?.length || 0;
@@ -515,6 +540,8 @@ export async function getDayWiseGroupedAttendanceService({
         late: g.summary?.late || 0,
         half_day: g.summary?.half_day || 0,
         on_leave: g.summary?.on_leave || 0,
+        on_duty: g.summary?.on_duty || 0,
+        missing_punch: g.summary?.missing_punch || 0,
         total_eligible: totalEligible,
         attendance_percentage: attPct,
       },

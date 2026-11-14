@@ -1178,15 +1178,17 @@ router.get('/run-items/:id/payslip', authenticate, tenantIsolation, requireCompa
   try {
     const result = await query(
       `SELECT pri.*,
-         e.first_name, e.last_name, e.employee_code, e.bank_account_number, e.bank_name, e.bank_ifsc,
+         e.first_name, e.last_name, e.employee_code,
+         COALESCE(esa.bank_account, e.bank_account_number) AS emp_bank_account,
+         COALESCE(esa.bank_name, e.bank_name) AS emp_bank_name,
+         COALESCE(esa.bank_ifsc, e.bank_ifsc) AS emp_bank_ifsc,
          e.joining_date, e.pan_number,
          d.name AS department_name, dg.title AS designation_title,
          pc.cycle_month, pc.cycle_year, pc.period_start, pc.period_end, pc.payout_date,
-         c.company_name, c.address, c.phone, c.email AS company_email, c.logo_url,
+         c.company_name, c.address, COALESCE(c.phone, c.tel_no) AS phone, COALESCE(c.email, c.company_email) AS company_email, COALESCE(c.logo_url, c.logo) AS logo_url,
          c.website, c.gst_number, c.pan_number AS company_pan, c.bank_name AS company_bank_name,
          c.payslip_footer,
-         esa.payment_type, esa.bank_account AS emp_bank_account, esa.bank_ifsc AS emp_bank_ifsc,
-         esa.bank_name AS emp_bank_name, esa.ctc
+         esa.payment_type, esa.ctc
        FROM payroll_run_items pri
        JOIN employees e ON pri.employee_id = e.id
        LEFT JOIN departments d ON e.department_id = d.id
@@ -1264,10 +1266,13 @@ router.get('/my-payslips/:runItemId', authenticate, tenantIsolation, async (req,
          e.first_name, e.last_name, e.employee_code, e.pan_number, e.joining_date,
          d.name AS department_name, dg.title AS designation_title,
          pc.cycle_month, pc.cycle_year, pc.period_start, pc.period_end, pc.payout_date,
-         c.company_name, c.address, c.phone, c.email AS company_email, c.logo_url,
+         c.company_name, c.address, COALESCE(c.phone, c.tel_no) AS phone, COALESCE(c.email, c.company_email) AS company_email, COALESCE(c.logo_url, c.logo) AS logo_url,
          c.website, c.gst_number, c.payslip_footer,
-         esa.payment_type, esa.bank_account AS emp_bank_account, esa.bank_ifsc AS emp_bank_ifsc,
-         esa.bank_name AS emp_bank_name, esa.ctc
+         esa.payment_type,
+         COALESCE(esa.bank_account, e.bank_account_number) AS emp_bank_account,
+         COALESCE(esa.bank_ifsc, e.bank_ifsc) AS emp_bank_ifsc,
+         COALESCE(esa.bank_name, e.bank_name) AS emp_bank_name,
+         esa.ctc
        FROM payroll_run_items pri
        JOIN employees e ON pri.employee_id = e.id
        LEFT JOIN departments d ON e.department_id = d.id
@@ -1450,8 +1455,9 @@ router.post('/calculate', authenticate, authorize('company_admin', 'super_admin'
 
       const incResult = await query(
         `SELECT COALESCE(SUM(incentive_amount),0) AS total FROM incentive_submissions
-         WHERE employee_id=$1 AND company_id=$2 AND status='approved' AND approved_at IS NOT NULL
-           AND EXTRACT(MONTH FROM approved_at)=$3 AND EXTRACT(YEAR FROM approved_at)=$4`,
+         WHERE employee_id=$1 AND company_id=$2 AND status='approved'
+           AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int)=$3
+           AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int)=$4`,
         [empId, req.companyId, month, year],
       );
       const incentives = Number(incResult.rows[0]?.total ?? 0) + Number(incentive_amount);
