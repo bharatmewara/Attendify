@@ -35,6 +35,12 @@ const router = express.Router();
 
 router.get('/settings', authenticate, tenantIsolation, requireCompanyContext, async (req, res) => {
   try {
+    const compRes = await query(
+      'SELECT company_seal_url, authorized_signature_url FROM companies WHERE id = $1',
+      [req.companyId],
+    );
+    const comp = compRes.rows[0] || {};
+
     const result = await query(
       'SELECT * FROM payroll_settings WHERE company_id = $1',
       [req.companyId],
@@ -50,9 +56,15 @@ router.get('/settings', authenticate, tenantIsolation, requireCompanyContext, as
         working_days_rule: 26,
         overtime_rate: 1.5,
         late_penalty_enabled: true,
+        company_seal_url: comp.company_seal_url || '',
+        authorized_signature_url: comp.authorized_signature_url || '',
       });
     }
-    res.json(result.rows[0]);
+    res.json({
+      ...result.rows[0],
+      company_seal_url: comp.company_seal_url || '',
+      authorized_signature_url: comp.authorized_signature_url || '',
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -95,7 +107,36 @@ router.put('/settings', authenticate, authorize('company_admin', 'super_admin'),
       newValues: req.body, ...getRequestMeta(req),
     });
 
-    res.json(result.rows[0]);
+    if (req.body.company_seal_url !== undefined || req.body.authorized_signature_url !== undefined) {
+      const compFields = [];
+      const compVals = [];
+      let cIdx = 1;
+      if (req.body.company_seal_url !== undefined) {
+        compFields.push(`company_seal_url = $${cIdx++}`);
+        compVals.push(req.body.company_seal_url || null);
+      }
+      if (req.body.authorized_signature_url !== undefined) {
+        compFields.push(`authorized_signature_url = $${cIdx++}`);
+        compVals.push(req.body.authorized_signature_url || null);
+      }
+      if (compFields.length > 0) {
+        compFields.push('updated_at = NOW()');
+        compVals.push(req.companyId);
+        await query(`UPDATE companies SET ${compFields.join(', ')} WHERE id = $${cIdx}`, compVals);
+      }
+    }
+
+    const compRes = await query(
+      'SELECT company_seal_url, authorized_signature_url FROM companies WHERE id = $1',
+      [req.companyId],
+    );
+    const comp = compRes.rows[0] || {};
+
+    res.json({
+      ...result.rows[0],
+      company_seal_url: comp.company_seal_url || '',
+      authorized_signature_url: comp.authorized_signature_url || '',
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -1187,6 +1228,7 @@ router.get('/run-items/:id/payslip', authenticate, tenantIsolation, requireCompa
          pc.cycle_month, pc.cycle_year, pc.period_start, pc.period_end, pc.payout_date,
          c.company_name, c.address, COALESCE(c.phone, c.tel_no) AS phone, COALESCE(c.email, c.company_email) AS company_email, COALESCE(c.logo_url, c.logo) AS logo_url,
          c.website, c.gst_number, c.pan_number AS company_pan, c.bank_name AS company_bank_name,
+         c.company_seal_url, c.authorized_signature_url,
          c.payslip_footer,
          esa.payment_type, esa.ctc
        FROM payroll_run_items pri
@@ -1267,7 +1309,7 @@ router.get('/my-payslips/:runItemId', authenticate, tenantIsolation, async (req,
          d.name AS department_name, dg.title AS designation_title,
          pc.cycle_month, pc.cycle_year, pc.period_start, pc.period_end, pc.payout_date,
          c.company_name, c.address, COALESCE(c.phone, c.tel_no) AS phone, COALESCE(c.email, c.company_email) AS company_email, COALESCE(c.logo_url, c.logo) AS logo_url,
-         c.website, c.gst_number, c.payslip_footer,
+         c.website, c.gst_number, c.company_seal_url, c.authorized_signature_url, c.payslip_footer,
          esa.payment_type,
          COALESCE(esa.bank_account, e.bank_account_number) AS emp_bank_account,
          COALESCE(esa.bank_ifsc, e.bank_ifsc) AS emp_bank_ifsc,

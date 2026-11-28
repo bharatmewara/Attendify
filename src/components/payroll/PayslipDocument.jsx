@@ -24,6 +24,7 @@ import {
   LocationOn as LocationIcon,
 } from '@mui/icons-material';
 import { apiRequest } from '../../lib/api';
+import { amountToIndianWords } from '../../utils/numberToWords';
 
 /**
  * PayslipDocument
@@ -320,6 +321,8 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
   const companyPhone = data.phone || data.tel_no || company.phone || company.tel_no || '';
   const companyAddress = data.address || company.address || '';
   const payslipFooter = data.payslip_footer || company.payslip_footer || '';
+  const companySealUrl = data.company_seal_url || company.company_seal_url || '';
+  const authorizedSignatureUrl = data.authorized_signature_url || company.authorized_signature_url || '';
 
   // 2. Dynamic Employee Details
   const employeeName = [data.first_name, data.last_name].filter(Boolean).join(' ') || data.employee_name || 'Employee';
@@ -817,6 +820,47 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
             </Typography>
           </Box>
 
+          {/* ── Net Payable in Words (Indian Numbering) ── */}
+          <Box
+            sx={{
+              bgcolor: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '6px',
+              py: 0.5,
+              px: 1.5,
+              mb: 0.8,
+              display: 'flex',
+              alignItems: 'baseline',
+              flexWrap: 'wrap',
+              gap: 0.8,
+            }}
+          >
+            <Typography
+              sx={{
+                fontSize: '0.68rem',
+                fontWeight: 800,
+                textTransform: 'uppercase',
+                color: '#475569',
+                letterSpacing: 0.5,
+                whiteSpace: 'nowrap',
+                fontFamily: "'Plus Jakarta Sans', sans-serif",
+              }}
+            >
+              Amount in Words:
+            </Typography>
+            <Typography
+              sx={{
+                fontSize: '0.74rem',
+                fontWeight: 700,
+                color: '#0f172a',
+                fontStyle: 'italic',
+                fontFamily: "'Plus Jakarta Sans', sans-serif",
+              }}
+            >
+              {amountToIndianWords(computedNet)}
+            </Typography>
+          </Box>
+
           {/* ── SECTION F: PAYMENT DETAILS ── */}
           <SectionHeaderPill icon={PaymentIcon} title="Payment Details" />
           <Table size="small" sx={{ borderCollapse: 'collapse', mb: 0.8 }}>
@@ -827,6 +871,101 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
               <DataRow label="IFSC Code" value={data.emp_bank_ifsc || '—'} />
             </TableBody>
           </Table>
+
+          {/* ── SECTION: COMPANY SEAL & AUTHORIZED SIGNATURE ── */}
+          {(companySealUrl || authorizedSignatureUrl) && (
+            <Box
+              sx={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'flex-end',
+                mt: 1,
+                mb: 0.8,
+                px: 2,
+                pageBreakInside: 'avoid',
+              }}
+            >
+              {/* Left: Company Seal */}
+              <Box sx={{ textAlign: 'center', minWidth: 120 }}>
+                {companySealUrl ? (
+                  <Box sx={{ height: 55, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <img
+                      src={companySealUrl}
+                      alt="Company Seal"
+                      style={{
+                        maxHeight: 52,
+                        maxWidth: 120,
+                        objectFit: 'contain',
+                        opacity: 0.9,
+                      }}
+                      crossOrigin="anonymous"
+                    />
+                  </Box>
+                ) : (
+                  <Box sx={{ height: 35 }} />
+                )}
+                <Typography
+                  sx={{
+                    fontSize: '0.66rem',
+                    fontWeight: 700,
+                    color: '#475569',
+                    letterSpacing: 0.5,
+                    borderTop: '1px solid #cbd5e1',
+                    pt: 0.3,
+                    textTransform: 'uppercase',
+                    fontFamily: "'Plus Jakarta Sans', sans-serif",
+                  }}
+                >
+                  Company Seal
+                </Typography>
+              </Box>
+
+              {/* Right: Authorized Signature */}
+              <Box sx={{ textAlign: 'center', minWidth: 140 }}>
+                <Typography
+                  sx={{
+                    fontSize: '0.66rem',
+                    fontWeight: 700,
+                    color: NAVY,
+                    mb: 0.4,
+                    fontFamily: "'Plus Jakarta Sans', sans-serif",
+                  }}
+                >
+                  For {companyName}
+                </Typography>
+                {authorizedSignatureUrl ? (
+                  <Box sx={{ height: 42, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <img
+                      src={authorizedSignatureUrl}
+                      alt="Authorized Signature"
+                      style={{
+                        maxHeight: 40,
+                        maxWidth: 130,
+                        objectFit: 'contain',
+                      }}
+                      crossOrigin="anonymous"
+                    />
+                  </Box>
+                ) : (
+                  <Box sx={{ height: 35 }} />
+                )}
+                <Typography
+                  sx={{
+                    fontSize: '0.66rem',
+                    fontWeight: 700,
+                    color: '#475569',
+                    letterSpacing: 0.5,
+                    borderTop: '1px solid #cbd5e1',
+                    pt: 0.3,
+                    textTransform: 'uppercase',
+                    fontFamily: "'Plus Jakarta Sans', sans-serif",
+                  }}
+                >
+                  Authorized Signatory
+                </Typography>
+              </Box>
+            </Box>
+          )}
 
           {/* ── SECTION G: FOOTER ── */}
           <Box sx={{ mt: 1.2, textAlign: 'center' }}>

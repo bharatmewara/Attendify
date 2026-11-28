@@ -110,7 +110,8 @@ router.get('/companies', authenticate, tenantIsolation, async (req, res) => {
       return res.status(400).json({ message: 'Company context required' });
     }
   const result = await query(`
-      SELECT id, company_name, COALESCE(logo, '') as logo, COALESCE(address, '') as address, COALESCE(tel_no, '') as tel_no, COALESCE(phone, '') as phone, email, COALESCE(notification_emails, '') as notification_emails, COALESCE(website, '') as website, COALESCE(industry, '') as industry, subscription_status
+      SELECT id, company_name, COALESCE(logo, '') as logo, COALESCE(address, '') as address, COALESCE(tel_no, '') as tel_no, COALESCE(phone, '') as phone, email, COALESCE(notification_emails, '') as notification_emails, COALESCE(website, '') as website, COALESCE(industry, '') as industry, subscription_status,
+      COALESCE(company_seal_url, '') as company_seal_url, COALESCE(authorized_signature_url, '') as authorized_signature_url
       FROM companies 
       WHERE id = $1
     `, [req.companyId]);
@@ -124,68 +125,109 @@ router.get('/companies', authenticate, tenantIsolation, async (req, res) => {
 });
 
 // Update own company details (company admin)
-router.patch('/companies', authenticate, authorize('company_admin'), tenantIsolation, requireCompanyContext, uploadCompany.single('logo'), async (req, res) => {
-  const { company_name, address, tel_no, phone, email, notification_emails, website } = req.body;
-  let logo = null;
+router.patch(
+  '/companies',
+  authenticate,
+  authorize('company_admin'),
+  tenantIsolation,
+  requireCompanyContext,
+  uploadCompany.fields([
+    { name: 'logo', maxCount: 1 },
+    { name: 'company_seal', maxCount: 1 },
+    { name: 'authorized_signature', maxCount: 1 },
+  ]),
+  async (req, res) => {
+    const { company_name, address, tel_no, phone, email, notification_emails, website } = req.body;
+    let logo = null;
+    let companySeal = null;
+    let authSig = null;
 
-  try {
-    // Handle logo upload
-    if (req.file) {
-      logo = `/uploads/logos/${req.file.filename}`;
-    } else if (req.body.logo) {
-      logo = req.body.logo; // URL only
-    }
+    try {
+      // Handle file uploads
+      if (req.files?.logo?.[0]) {
+        logo = `/uploads/logos/${req.files.logo[0].filename}`;
+      } else if (req.file?.fieldname === 'logo') {
+        logo = `/uploads/logos/${req.file.filename}`;
+      } else if (req.body.logo !== undefined) {
+        logo = req.body.logo;
+      }
 
-    // Build dynamic update
-    const fields = [];
-    const values = [];
-    let paramIndex = 1;
+      if (req.files?.company_seal?.[0]) {
+        companySeal = `/uploads/seals/${req.files.company_seal[0].filename}`;
+      } else if (req.file?.fieldname === 'company_seal') {
+        companySeal = `/uploads/seals/${req.file.filename}`;
+      } else if (req.body.company_seal_url !== undefined) {
+        companySeal = req.body.company_seal_url;
+      }
 
-    if (company_name !== undefined) {
-      fields.push(`company_name = $${paramIndex}`);
-      values.push(company_name);
-      paramIndex++;
-    }
-    if (address !== undefined) {
-      fields.push(`address = $${paramIndex}`);
-      values.push(address);
-      paramIndex++;
-    }
-    if (tel_no !== undefined) {
-      fields.push(`tel_no = $${paramIndex}`);
-      values.push(tel_no);
-      paramIndex++;
-    }
-    if (phone !== undefined) {
-      fields.push(`phone = $${paramIndex}`);
-      values.push(phone);
-      paramIndex++;
-    }
-    if (email !== undefined) {
-      fields.push(`email = $${paramIndex}`);
-      values.push(email);
-      paramIndex++;
-    }
-    if (notification_emails !== undefined) {
-      fields.push(`notification_emails = $${paramIndex}`);
-      values.push(notification_emails);
-      paramIndex++;
-    }
-    if (website !== undefined) {
-      fields.push(`website = $${paramIndex}`);
-      values.push(website);
-      paramIndex++;
-    }
-    if (logo !== null) {
-      fields.push(`logo = $${paramIndex}`);
-      values.push(logo);
-      paramIndex++;
-    }
-    if (req.body.letter_accent_color !== undefined) {
-      fields.push(`letter_accent_color = $${paramIndex}`);
-      values.push(req.body.letter_accent_color);
-      paramIndex++;
-    }
+      if (req.files?.authorized_signature?.[0]) {
+        authSig = `/uploads/signatures/${req.files.authorized_signature[0].filename}`;
+      } else if (req.file?.fieldname === 'authorized_signature') {
+        authSig = `/uploads/signatures/${req.file.filename}`;
+      } else if (req.body.authorized_signature_url !== undefined) {
+        authSig = req.body.authorized_signature_url;
+      }
+
+      // Build dynamic update
+      const fields = [];
+      const values = [];
+      let paramIndex = 1;
+
+      if (company_name !== undefined) {
+        fields.push(`company_name = $${paramIndex}`);
+        values.push(company_name);
+        paramIndex++;
+      }
+      if (address !== undefined) {
+        fields.push(`address = $${paramIndex}`);
+        values.push(address);
+        paramIndex++;
+      }
+      if (tel_no !== undefined) {
+        fields.push(`tel_no = $${paramIndex}`);
+        values.push(tel_no);
+        paramIndex++;
+      }
+      if (phone !== undefined) {
+        fields.push(`phone = $${paramIndex}`);
+        values.push(phone);
+        paramIndex++;
+      }
+      if (email !== undefined) {
+        fields.push(`email = $${paramIndex}`);
+        values.push(email);
+        paramIndex++;
+      }
+      if (notification_emails !== undefined) {
+        fields.push(`notification_emails = $${paramIndex}`);
+        values.push(notification_emails);
+        paramIndex++;
+      }
+      if (website !== undefined) {
+        fields.push(`website = $${paramIndex}`);
+        values.push(website);
+        paramIndex++;
+      }
+      if (logo !== null) {
+        fields.push(`logo = $${paramIndex}`);
+        values.push(logo);
+        paramIndex++;
+      }
+      if (companySeal !== null) {
+        fields.push(`company_seal_url = $${paramIndex}`);
+        values.push(companySeal);
+        paramIndex++;
+      }
+      if (authSig !== null) {
+        fields.push(`authorized_signature_url = $${paramIndex}`);
+        values.push(authSig);
+        paramIndex++;
+      }
+      if (req.body.letter_accent_color !== undefined) {
+        fields.push(`letter_accent_color = $${paramIndex}`);
+        values.push(req.body.letter_accent_color);
+        paramIndex++;
+      }
 
     if (fields.length === 0) {
       return res.status(400).json({ message: 'No fields to update' });

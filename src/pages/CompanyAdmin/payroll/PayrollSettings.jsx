@@ -4,7 +4,7 @@ import {
   MenuItem, FormControlLabel, Switch, Alert, Snackbar, Divider,
   InputAdornment, CircularProgress, Skeleton,
 } from '@mui/material';
-import { Save, Settings, Info } from '@mui/icons-material';
+import { Save, Settings, Info, Verified, Draw, CloudUpload, Delete } from '@mui/icons-material';
 import { apiRequest } from '../../../lib/api';
 
 const SALARY_CYCLES = [
@@ -24,6 +24,8 @@ export default function PayrollSettings() {
     working_days_rule: 26,
     overtime_rate: 1.5,
     late_penalty_enabled: true,
+    company_seal_url: '',
+    authorized_signature_url: '',
   });
   const [loading, setLoading]   = useState(true);
   const [saving,  setSaving]    = useState(false);
@@ -37,6 +39,38 @@ export default function PayrollSettings() {
   }, []);
 
   const handleChange = (key, value) => setSettings(prev => ({ ...prev, [key]: value }));
+
+  const handleSealUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const formData = new FormData();
+      formData.append('company_seal', file);
+      const res = await apiRequest('/organization/companies', { method: 'PATCH', body: formData });
+      if (res.company_seal_url) {
+        handleChange('company_seal_url', res.company_seal_url);
+        setSnack({ open: true, msg: 'Company seal uploaded successfully!', sev: 'success' });
+      }
+    } catch (err) {
+      setSnack({ open: true, msg: err.message, sev: 'error' });
+    }
+  };
+
+  const handleSignatureUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const formData = new FormData();
+      formData.append('authorized_signature', file);
+      const res = await apiRequest('/organization/companies', { method: 'PATCH', body: formData });
+      if (res.authorized_signature_url) {
+        handleChange('authorized_signature_url', res.authorized_signature_url);
+        setSnack({ open: true, msg: 'Authorized signature uploaded successfully!', sev: 'success' });
+      }
+    } catch (err) {
+      setSnack({ open: true, msg: err.message, sev: 'error' });
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -80,7 +114,7 @@ export default function PayrollSettings() {
 
       <Grid container spacing={3}>
         {/* Salary Cycle */}
-        <Grid item xs={12} md={8}>
+        <Grid size={{ xs: 12, md: 8 }}>
           <Card sx={{ borderRadius: 3, mb: 3 }}>
             <CardContent sx={{ p: 3 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 3 }}>
@@ -90,7 +124,7 @@ export default function PayrollSettings() {
               <Divider sx={{ mb: 3 }} />
 
               <Grid container spacing={3}>
-                <Grid item xs={12}>
+                <Grid size={{ xs: 12 }}>
                   <Field label="Salary Cycle Type" hint="How often employees are paid">
                     <TextField
                       select fullWidth size="small" value={settings.salary_cycle}
@@ -103,7 +137,7 @@ export default function PayrollSettings() {
                   </Field>
                 </Grid>
 
-                <Grid item xs={12} sm={4}>
+                <Grid size={{ xs: 12, sm: 4 }}>
                   <Field label="Payroll Period Start Day" hint="Day of month period starts">
                     <TextField
                       select fullWidth size="small" value={settings.payroll_start_day}
@@ -114,7 +148,7 @@ export default function PayrollSettings() {
                   </Field>
                 </Grid>
 
-                <Grid item xs={12} sm={4}>
+                <Grid size={{ xs: 12, sm: 4 }}>
                   <Field label="Payroll Period End Day" hint="Day of month period ends">
                     <TextField
                       select fullWidth size="small" value={settings.payroll_end_day}
@@ -125,7 +159,7 @@ export default function PayrollSettings() {
                   </Field>
                 </Grid>
 
-                <Grid item xs={12} sm={4}>
+                <Grid size={{ xs: 12, sm: 4 }}>
                   <Field label="Salary Payout Day" hint="Day salaries are disbursed">
                     <TextField
                       select fullWidth size="small" value={settings.salary_payout_day}
@@ -149,7 +183,7 @@ export default function PayrollSettings() {
               <Divider sx={{ mb: 3 }} />
 
               <Grid container spacing={3}>
-                <Grid item xs={12} sm={6}>
+                <Grid size={{ xs: 12, sm: 6 }}>
                   <Field label="Working Days Per Month" hint="Used to calculate per-day salary rate">
                     <TextField
                       fullWidth size="small" type="number"
@@ -160,7 +194,7 @@ export default function PayrollSettings() {
                   </Field>
                 </Grid>
 
-                <Grid item xs={12} sm={6}>
+                <Grid size={{ xs: 12, sm: 6 }}>
                   <Field label="Overtime Rate Multiplier" hint="e.g. 1.5 = 1.5× daily rate per hour">
                     <TextField
                       fullWidth size="small" type="number"
@@ -174,7 +208,7 @@ export default function PayrollSettings() {
                   </Field>
                 </Grid>
 
-                <Grid item xs={12}>
+                <Grid size={{ xs: 12 }}>
                   <FormControlLabel
                     control={
                       <Switch
@@ -197,6 +231,129 @@ export default function PayrollSettings() {
             </CardContent>
           </Card>
 
+          {/* Payslip Branding: Seal & Authorized Signature */}
+          <Card sx={{ borderRadius: 3, mb: 3 }}>
+            <CardContent sx={{ p: 3 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 3 }}>
+                <Verified sx={{ color: '#0A2540' }} />
+                <Typography variant="h6" fontWeight={700}>Salary Slip Seal & Authorized Signature</Typography>
+              </Box>
+              <Divider sx={{ mb: 3 }} />
+
+              <Grid container spacing={3}>
+                {/* Company Seal */}
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 0.5 }}>Company Official Seal</Typography>
+                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1.5 }}>
+                    PNG/SVG with transparent background recommended. Rendered on the bottom-left of the salary slip.
+                  </Typography>
+
+                  <Box sx={{
+                    border: '2px dashed #cbd5e1',
+                    borderRadius: 2,
+                    p: 2,
+                    textAlign: 'center',
+                    bgcolor: '#f8fafc',
+                    minHeight: 130,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                    {settings.company_seal_url ? (
+                      <>
+                        <img
+                          src={settings.company_seal_url}
+                          alt="Company Seal"
+                          style={{ maxHeight: 75, maxWidth: '100%', objectFit: 'contain', marginBottom: 8 }}
+                        />
+                        <Button
+                          size="small"
+                          color="error"
+                          startIcon={<Delete />}
+                          onClick={() => handleChange('company_seal_url', '')}
+                        >
+                          Remove Seal
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        component="label"
+                        variant="outlined"
+                        size="small"
+                        startIcon={<CloudUpload />}
+                        sx={{ borderRadius: 2 }}
+                      >
+                        Upload Seal Image
+                        <input
+                          type="file"
+                          hidden
+                          accept="image/*"
+                          onChange={handleSealUpload}
+                        />
+                      </Button>
+                    )}
+                  </Box>
+                </Grid>
+
+                {/* Authorized Signature */}
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 0.5 }}>Authorized Signature</Typography>
+                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1.5 }}>
+                    PNG with transparent background. Rendered above "Authorized Signatory" on the bottom-right.
+                  </Typography>
+
+                  <Box sx={{
+                    border: '2px dashed #cbd5e1',
+                    borderRadius: 2,
+                    p: 2,
+                    textAlign: 'center',
+                    bgcolor: '#f8fafc',
+                    minHeight: 130,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                    {settings.authorized_signature_url ? (
+                      <>
+                        <img
+                          src={settings.authorized_signature_url}
+                          alt="Authorized Signature"
+                          style={{ maxHeight: 60, maxWidth: '100%', objectFit: 'contain', marginBottom: 8 }}
+                        />
+                        <Button
+                          size="small"
+                          color="error"
+                          startIcon={<Delete />}
+                          onClick={() => handleChange('authorized_signature_url', '')}
+                        >
+                          Remove Signature
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        component="label"
+                        variant="outlined"
+                        size="small"
+                        startIcon={<Draw />}
+                        sx={{ borderRadius: 2 }}
+                      >
+                        Upload Signature Image
+                        <input
+                          type="file"
+                          hidden
+                          accept="image/*"
+                          onChange={handleSignatureUpload}
+                        />
+                      </Button>
+                    )}
+                  </Box>
+                </Grid>
+              </Grid>
+            </CardContent>
+          </Card>
+
           <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
             <Button
               variant="contained" size="large"
@@ -210,7 +367,7 @@ export default function PayrollSettings() {
         </Grid>
 
         {/* Info Panel */}
-        <Grid item xs={12} md={4}>
+        <Grid size={{ xs: 12, md: 4 }}>
           <Card sx={{ borderRadius: 3, bgcolor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
             <CardContent sx={{ p: 3 }}>
               <Typography variant="h6" fontWeight={700} sx={{ mb: 2, color: '#065F46' }}>

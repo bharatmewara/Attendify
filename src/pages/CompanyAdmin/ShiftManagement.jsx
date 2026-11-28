@@ -224,13 +224,13 @@ export default function ShiftManagement() {
         <DialogContent>
           <TextField fullWidth label="Shift Name" value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} margin="normal" />
           <Grid container spacing={2}>
-            <Grid item xs={12} sm={6}>
-              <TextField fullWidth label="Start Time" type="time" InputLabelProps={{ shrink: true }} value={formData.start_time} onChange={(e) => setFormData({ ...formData, start_time: e.target.value })} margin="normal" />
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth label="Start Time" type="time" value={formData.start_time} onChange={(e) => setFormData({ ...formData, start_time: e.target.value })} margin="normal" slotProps={{ inputLabel: { shrink: true } }} />
             </Grid>
-            <Grid item xs={12} sm={6}>
-              <TextField fullWidth label="End Time" type="time" InputLabelProps={{ shrink: true }} value={formData.end_time} onChange={(e) => setFormData({ ...formData, end_time: e.target.value })} margin="normal" />
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth label="End Time" type="time" value={formData.end_time} onChange={(e) => setFormData({ ...formData, end_time: e.target.value })} margin="normal" slotProps={{ inputLabel: { shrink: true } }} />
             </Grid>
-            <Grid item xs={12}>
+            <Grid size={{ xs: 12 }}>
               <TextField
                 fullWidth
                 select
@@ -245,26 +245,26 @@ export default function ShiftManagement() {
                 ))}
               </TextField>
             </Grid>
-            <Grid item xs={12} sm={4}>
+            <Grid size={{ xs: 12, sm: 4 }}>
               <TextField fullWidth label="Grace Period (min)" type="number" value={formData.grace_period_minutes} onChange={(e) => setFormData({ ...formData, grace_period_minutes: Number(e.target.value) })} margin="normal" />
             </Grid>
-            <Grid item xs={12} sm={4}>
+            <Grid size={{ xs: 12, sm: 4 }}>
               <TextField fullWidth label="Late Penalty / min" type="number" value={formData.late_penalty_per_minute} onChange={(e) => setFormData({ ...formData, late_penalty_per_minute: Number(e.target.value) })} margin="normal" />
             </Grid>
-            <Grid item xs={12} sm={4}>
+            <Grid size={{ xs: 12, sm: 4 }}>
               <TextField fullWidth label="Early Leave Penalty / min" type="number" value={formData.early_leave_penalty_per_minute} onChange={(e) => setFormData({ ...formData, early_leave_penalty_per_minute: Number(e.target.value) })} margin="normal" />
             </Grid>
-            <Grid item xs={12}>
+            <Grid size={{ xs: 12 }}>
               <Typography variant="subtitle2" sx={{ mt: 2, mb: 1, fontWeight: 700 }}>Attendance Rules</Typography>
             </Grid>
-            <Grid item xs={12} sm={4}>
+            <Grid size={{ xs: 12, sm: 4 }}>
               <TextField fullWidth label="Min Hours for Full Day" type="number" value={formData.min_hours_full_day} onChange={(e) => setFormData({ ...formData, min_hours_full_day: Number(e.target.value) })} margin="normal" />
             </Grid>
-            <Grid item xs={12} sm={4}>
+            <Grid size={{ xs: 12, sm: 4 }}>
               <TextField fullWidth label="Min Hours for Half Day" type="number" value={formData.min_hours_half_day} onChange={(e) => setFormData({ ...formData, min_hours_half_day: Number(e.target.value) })} margin="normal" />
             </Grid>
-            <Grid item xs={12} sm={4}>
-              <TextField fullWidth label="Latest Punch-in Time" type="time" InputLabelProps={{ shrink: true }} value={formData.max_punch_in_time} onChange={(e) => setFormData({ ...formData, max_punch_in_time: e.target.value })} margin="normal" />
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField fullWidth label="Latest Punch-in Time" type="time" value={formData.max_punch_in_time} onChange={(e) => setFormData({ ...formData, max_punch_in_time: e.target.value })} margin="normal" slotProps={{ inputLabel: { shrink: true } }} />
             </Grid>
           </Grid>
           <FormControlLabel control={<Switch checked={formData.is_active} onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })} />} label="Shift is active" sx={{ mt: 1 }} />

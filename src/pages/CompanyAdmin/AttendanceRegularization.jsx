@@ -319,28 +319,28 @@ export default function AttendanceRegularization() {
 
       {/* Top Summary Cards */}
       <Grid container spacing={2} sx={{ mb: 3 }}>
-        <Grid item xs={6} sm={3}>
+        <Grid size={{ xs: 6, sm: 3 }}>
           <Paper sx={{ ...kpiCardSx, borderLeft: '4px solid #ea580c' }}>
             <Typography variant="caption" sx={{ fontWeight: 700, color: '#ea580c', textTransform: 'uppercase' }}>Pending Approvals</Typography>
             <Typography variant="h4" sx={{ fontWeight: 900, color: '#ea580c', my: 0.5 }}>{pendingRequests.length}</Typography>
             <Typography variant="caption" color="text.secondary">Awaiting action</Typography>
           </Paper>
         </Grid>
-        <Grid item xs={6} sm={3}>
+        <Grid size={{ xs: 6, sm: 3 }}>
           <Paper sx={{ ...kpiCardSx, borderLeft: '4px solid #16a34a' }}>
             <Typography variant="caption" sx={{ fontWeight: 700, color: '#16a34a', textTransform: 'uppercase' }}>Approved</Typography>
             <Typography variant="h4" sx={{ fontWeight: 900, color: '#16a34a', my: 0.5 }}>{approvedRequests.length}</Typography>
             <Typography variant="caption" color="text.secondary">Attendance reconciled</Typography>
           </Paper>
         </Grid>
-        <Grid item xs={6} sm={3}>
+        <Grid size={{ xs: 6, sm: 3 }}>
           <Paper sx={{ ...kpiCardSx, borderLeft: '4px solid #dc2626' }}>
             <Typography variant="caption" sx={{ fontWeight: 700, color: '#dc2626', textTransform: 'uppercase' }}>Rejected</Typography>
             <Typography variant="h4" sx={{ fontWeight: 900, color: '#dc2626', my: 0.5 }}>{rejectedRequests.length}</Typography>
             <Typography variant="caption" color="text.secondary">With remarks</Typography>
           </Paper>
         </Grid>
-        <Grid item xs={6} sm={3}>
+        <Grid size={{ xs: 6, sm: 3 }}>
           <Paper sx={{ ...kpiCardSx, borderLeft: '4px solid #2563eb' }}>
             <Typography variant="caption" sx={{ fontWeight: 700, color: '#2563eb', textTransform: 'uppercase' }}>On Duty (OD)</Typography>
             <Typography variant="h4" sx={{ fontWeight: 900, color: '#2563eb', my: 0.5 }}>{odRequests.length}</Typography>
@@ -538,7 +538,7 @@ export default function AttendanceRegularization() {
         </DialogTitle>
         <DialogContent dividers>
           <Grid container spacing={2.5}>
-            <Grid item xs={12}>
+            <Grid size={{ xs: 12 }}>
               <Alert severity={dialogType === 'od' ? 'info' : 'warning'} sx={{ borderRadius: 2 }}>
                 {dialogType === 'od'
                   ? 'On Duty (OD) allows you to log attendance when working offsite, attending client meetings, or field operations.'
@@ -547,16 +547,18 @@ export default function AttendanceRegularization() {
             </Grid>
 
             {/* Date Selection */}
-            <Grid item xs={12} sm={6}>
+            <Grid size={{ xs: 12, sm: 6 }}>
               <TextField
                 fullWidth
-                label="Work Date *"
+                label="Work Date"
                 type="date"
-                InputLabelProps={{ shrink: true }}
                 value={formData.work_date}
                 onChange={(e) => handleDateChange(e.target.value)}
-                inputProps={{
-                  max: dialogType === 'od' ? undefined : toDateKey(new Date()),
+                slotProps={{
+                  inputLabel: { shrink: true },
+                  htmlInput: {
+                    max: dialogType === 'od' ? undefined : toDateKey(new Date()),
+                  },
                 }}
                 required
               />
@@ -564,7 +566,7 @@ export default function AttendanceRegularization() {
 
             {/* Type Specific Fields */}
             {dialogType === 'ar' ? (
-              <Grid item xs={12} sm={6}>
+              <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
                   fullWidth
                   select
@@ -579,7 +581,7 @@ export default function AttendanceRegularization() {
                 </TextField>
               </Grid>
             ) : (
-              <Grid item xs={12} sm={6}>
+              <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
                   fullWidth
                   select
@@ -598,7 +600,7 @@ export default function AttendanceRegularization() {
 
             {/* Existing attendance record comparison alert */}
             {dialogType === 'ar' && existingRecord && (
-              <Grid item xs={12}>
+              <Grid size={{ xs: 12 }}>
                 <Paper variant="outlined" sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2 }}>
                   <Typography variant="caption" sx={{ fontWeight: 800, color: 'text.secondary', display: 'block', mb: 0.5 }}>
                     Existing Record Found for {formatDateKey(formData.work_date)}:
@@ -613,44 +615,46 @@ export default function AttendanceRegularization() {
             )}
 
             {/* Punch Times */}
-            <Grid item xs={12} sm={6}>
+            <Grid size={{ xs: 12, sm: 6 }}>
               <TextField
                 fullWidth
-                label="Punch In / Start Time *"
+                label="Punch In / Start Time"
                 type="time"
-                InputLabelProps={{ shrink: true }}
                 value={formData.punch_in_time}
                 onChange={(e) => setFormData({ ...formData, punch_in_time: e.target.value })}
                 helperText="e.g. 09:30 AM"
+                slotProps={{ inputLabel: { shrink: true } }}
+                required
               />
             </Grid>
 
-            <Grid item xs={12} sm={6}>
+            <Grid size={{ xs: 12, sm: 6 }}>
               <TextField
                 fullWidth
-                label="Punch Out / End Time *"
+                label="Punch Out / End Time"
                 type="time"
-                InputLabelProps={{ shrink: true }}
                 value={formData.punch_out_time}
                 onChange={(e) => setFormData({ ...formData, punch_out_time: e.target.value })}
                 helperText="e.g. 06:30 PM"
+                slotProps={{ inputLabel: { shrink: true } }}
+                required
               />
             </Grid>
 
             {/* OD Specific: Location and Half-Day */}
             {dialogType === 'od' && (
               <>
-                <Grid item xs={12}>
+                <Grid size={{ xs: 12 }}>
                   <TextField
                     fullWidth
-                    label="Client Site / Work Location *"
+                    label="Client Site / Work Location"
                     value={formData.od_location}
                     onChange={(e) => setFormData({ ...formData, od_location: e.target.value })}
                     placeholder="e.g. Acme Corp Headquarters, Bandra Kurla Complex"
                     required
                   />
                 </Grid>
-                <Grid item xs={12}>
+                <Grid size={{ xs: 12 }}>
                   <FormControlLabel
                     control={
                       <Switch
@@ -666,12 +670,12 @@ export default function AttendanceRegularization() {
             )}
 
             {/* Reason */}
-            <Grid item xs={12}>
+            <Grid size={{ xs: 12 }}>
               <TextField
                 fullWidth
                 multiline
                 rows={3}
-                label={dialogType === 'od' ? 'Detailed Task Description *' : 'Reason for Regularization *'}
+                label={dialogType === 'od' ? 'Detailed Task Description' : 'Reason for Regularization'}
                 value={formData.reason}
                 onChange={(e) => setFormData({ ...formData, reason: e.target.value })}
                 placeholder={

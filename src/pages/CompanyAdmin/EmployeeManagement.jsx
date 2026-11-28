@@ -508,7 +508,7 @@ export default function EmployeeManagement() {
       setMessage(result.message);
       // Optimistically update list without full reload
       setEmployees(prev =>
-        prev.map(e => e.id === emp.id ? { ...e, is_active: result.is_active } : e)
+        prev.map(e => e.id === emp.id ? { ...e, is_active: result.is_active, status: result.status || (result.is_active ? 'active' : 'inactive') } : e)
       );
     } catch (error) {
       setMessage(`error:${error.message}`);

@@ -254,10 +254,30 @@ export async function getAttendanceSummaryService({
     eligibleCount = Number(eligibleRes.rows[0]?.count || 0);
   }
 
+  const todayKey = new Date().toISOString().split('T')[0];
   const odCount = Number(counts.od_count || 0);
   const presentCount = Number(counts.present_count || 0);
   const halfDayCount = Number(counts.half_day_count || 0);
-  const absentCount = Number(counts.absent_count || 0);
+  let absentCount = Number(counts.absent_count || 0);
+  const leaveCount = Number(counts.leave_count || 0);
+
+  let notMarkedCount = 0;
+  if (date) {
+    const singleDate = normalizeDateKey(date);
+    const recordedTotal = presentCount + halfDayCount + absentCount + leaveCount + odCount;
+    const unrecorded = Math.max(0, eligibleCount - recordedTotal);
+    if (singleDate === todayKey) {
+      notMarkedCount = unrecorded;
+    } else if (singleDate < todayKey) {
+      absentCount += unrecorded;
+    }
+  } else {
+    // Range query (e.g. today or month)
+    const recordedTotal = presentCount + halfDayCount + absentCount + leaveCount + odCount;
+    if (eligibleCount > 0 && recordedTotal < eligibleCount) {
+      notMarkedCount = Math.max(0, eligibleCount - recordedTotal);
+    }
+  }
 
   const workingCount = presentCount + halfDayCount + absentCount + odCount;
   const presentEquivalent = presentCount + odCount + (halfDayCount * 0.5);
@@ -268,6 +288,8 @@ export async function getAttendanceSummaryService({
 
   return {
     ...counts,
+    absent_count: absentCount,
+    not_marked_count: notMarkedCount,
     on_duty_count: odCount,
     working_days: Number(counts.working_days_count || 0),
     eligible_count: eligibleCount,
@@ -517,6 +539,118 @@ export async function getDayWiseGroupedAttendanceService({
     }
   }
 
+  // Reconcile missing active eligible employees for each day
+  for (const dateKey of pageDates) {
+    if (!groupsMap.has(dateKey)) continue;
+    const group = groupsMap.get(dateKey);
+
+    const missingEmpSql = `
+      SELECT
+        e.id AS employee_id,
+        e.first_name,
+        e.last_name,
+        e.employee_code,
+        d.name AS department_name,
+        ds.title AS designation_name,
+        s.name AS shift_name,
+        s.start_time AS shift_start,
+        s.end_time AS shift_end,
+        lr.id AS leave_id,
+        od.id AS od_id
+      FROM employees e
+      LEFT JOIN departments d ON e.department_id = d.id
+      LEFT JOIN designations ds ON e.designation_id = ds.id
+      LEFT JOIN employee_shifts es 
+        ON e.id = es.employee_id 
+       AND es.effective_from <= $2::date 
+       AND (es.effective_to IS NULL OR es.effective_to >= $2::date)
+      LEFT JOIN shifts s ON s.id = COALESCE(
+        es.shift_id,
+        (SELECT s2.id FROM shifts s2 WHERE s2.company_id = e.company_id AND s2.is_active = TRUE ORDER BY s2.id DESC LIMIT 1)
+      )
+      LEFT JOIN leave_requests lr 
+        ON lr.employee_id = e.id 
+       AND lr.status = 'approved' 
+       AND $2::date BETWEEN lr.start_date AND lr.end_date
+      LEFT JOIN attendance_regularization_requests od 
+        ON od.employee_id = e.id 
+       AND od.status = 'approved' 
+       AND od.request_type IN ('od', 'on_duty') 
+       AND od.work_date = $2::date
+      WHERE e.company_id = $1::int
+        AND e.deleted_at IS NULL
+        AND e.status = 'active'
+        AND (e.joining_date IS NULL OR e.joining_date::date <= $2::date)
+        AND (e.exit_date IS NULL OR e.exit_date::date >= $2::date)
+        AND NOT EXISTS (
+          SELECT 1 FROM attendance_records ar 
+          WHERE ar.employee_id = e.id AND ar.work_date = $2::date
+        )
+        ${departmentId ? 'AND e.department_id = ' + Number(departmentId) : ''}
+        ${designationId ? 'AND e.designation_id = ' + Number(designationId) : ''}
+        ${search ? `AND (e.first_name ILIKE '%' || '${search.replace(/'/g, "''")}' || '%' OR e.last_name ILIKE '%' || '${search.replace(/'/g, "''")}' || '%' OR e.employee_code ILIKE '%' || '${search.replace(/'/g, "''")}' || '%')` : ''}
+      ORDER BY e.first_name ASC, e.last_name ASC
+    `;
+
+    const missingResult = await query(missingEmpSql, [companyId, dateKey]);
+
+    for (const mEmp of missingResult.rows) {
+      let resolvedStatus = 'absent';
+      let resolvedNotes = 'Absent (No Punch)';
+
+      if (mEmp.leave_id) {
+        resolvedStatus = 'on_leave';
+        resolvedNotes = 'Approved Leave';
+      } else if (mEmp.od_id) {
+        resolvedStatus = 'on_duty';
+        resolvedNotes = 'Approved On Duty';
+      } else if (dateKey === todayStr) {
+        resolvedStatus = 'not_marked';
+        resolvedNotes = 'Not Marked / Pending Punch';
+      }
+
+      // Filter check
+      if (status) {
+        const targetStatus = String(status).toLowerCase();
+        if (targetStatus === 'absent') {
+          if (resolvedStatus !== 'absent' && resolvedStatus !== 'not_marked') continue;
+        } else if (targetStatus === 'not_marked') {
+          if (resolvedStatus !== 'not_marked') continue;
+        } else if (targetStatus !== resolvedStatus) {
+          continue;
+        }
+      }
+
+      group.employees.push({
+        id: `unmarked_${mEmp.employee_id}_${dateKey}`,
+        employee_id: mEmp.employee_id,
+        work_date: dateKey,
+        punch_in_time: null,
+        punch_out_time: null,
+        total_hours: 0,
+        late_minutes: 0,
+        early_leave_minutes: 0,
+        status: resolvedStatus,
+        hl_applied: false,
+        notes: resolvedNotes,
+        first_name: mEmp.first_name,
+        last_name: mEmp.last_name,
+        employee_code: mEmp.employee_code,
+        department_name: mEmp.department_name,
+        designation_name: mEmp.designation_name,
+        shift_name: mEmp.shift_name || 'General Shift',
+        shift_start: mEmp.shift_start,
+        shift_end: mEmp.shift_end,
+      });
+
+      group.summary.total_records += 1;
+      if (resolvedStatus === 'absent') group.summary.absent += 1;
+      else if (resolvedStatus === 'not_marked') group.summary.not_marked = (group.summary.not_marked || 0) + 1;
+      else if (resolvedStatus === 'on_leave') group.summary.on_leave += 1;
+      else if (resolvedStatus === 'on_duty') group.summary.on_duty += 1;
+    }
+  }
+
   // 3. Overall summary for the full queried range
   const overallSummary = await getAttendanceSummaryService({
     companyId,
@@ -542,6 +676,7 @@ export async function getDayWiseGroupedAttendanceService({
         on_leave: g.summary?.on_leave || 0,
         on_duty: g.summary?.on_duty || 0,
         missing_punch: g.summary?.missing_punch || 0,
+        not_marked: g.summary?.not_marked || 0,
         total_eligible: totalEligible,
         attendance_percentage: attPct,
       },

@@ -138,7 +138,7 @@ function RowActions({ row, onView, onRefund, onDelete }) {
 }
 
 // Dual-scrollbar container with dynamic width synchronization
-function TopScrollTableContainer({ children }) {
+function TopScrollTableContainer({ children, sx = {}, containerSx = {} }) {
   const topRef = useRef(null);
   const bodyRef = useRef(null);
   const topSpacerRef = useRef(null);
@@ -161,17 +161,24 @@ function TopScrollTableContainer({ children }) {
       }
     };
     updateWidth();
+    const timer = setTimeout(updateWidth, 120);
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateWidth) : null;
-    if (ro && bodyRef.current) ro.observe(bodyRef.current);
+    if (ro && bodyRef.current) {
+      ro.observe(bodyRef.current);
+      if (bodyRef.current.firstElementChild) {
+        ro.observe(bodyRef.current.firstElementChild);
+      }
+    }
     window.addEventListener('resize', updateWidth);
     return () => {
+      clearTimeout(timer);
       if (ro) ro.disconnect();
       window.removeEventListener('resize', updateWidth);
     };
   }, [children]);
 
   return (
-    <Box sx={{ position: 'relative', width: '100%' }}>
+    <Box sx={{ position: 'relative', width: '100%', ...containerSx }}>
       <Box
         ref={topRef}
         onScroll={syncFromTop}
@@ -180,6 +187,8 @@ function TopScrollTableContainer({ children }) {
           overflowY: 'hidden',
           height: 12,
           mb: '-1px',
+          scrollbarWidth: 'thin',
+          scrollbarColor: '#94A3B8 #F1F5F9',
           '&::-webkit-scrollbar': { height: 8 },
           '&::-webkit-scrollbar-track': { bgcolor: '#F1F5F9', borderRadius: 4 },
           '&::-webkit-scrollbar-thumb': { bgcolor: '#94A3B8', borderRadius: 4, '&:hover': { bgcolor: '#64748B' } },
@@ -197,6 +206,8 @@ function TopScrollTableContainer({ children }) {
           borderRadius: 2,
           overflowX: 'auto',
           width: '100%',
+          scrollbarWidth: 'thin',
+          scrollbarColor: '#94A3B8 #F1F5F9',
           '& .MuiTableHead-root .MuiTableRow-root': { position: 'sticky', top: 0, zIndex: 4 },
           '& .MuiTableHead-root .MuiTableCell-root': {
             position: 'sticky',
@@ -208,6 +219,7 @@ function TopScrollTableContainer({ children }) {
           '&::-webkit-scrollbar': { height: 8 },
           '&::-webkit-scrollbar-track': { bgcolor: '#F1F5F9' },
           '&::-webkit-scrollbar-thumb': { bgcolor: '#94A3B8', borderRadius: 4, '&:hover': { bgcolor: '#64748B' } },
+          ...sx,
         }}
       >
         {children}
@@ -347,7 +359,7 @@ export default function ClientsManagement() {
 
       {/* KPI Cards */}
       <Grid container spacing={2} sx={{ mb: 3 }}>
-        <Grid item xs={6} sm={3}>
+        <Grid size={{ xs: 6, sm: 3 }}>
           <Card sx={{ borderRadius: 3, border: '1px solid #E2E8F0' }}>
             <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
               <Typography variant="caption" color="text.secondary" fontWeight={600}>Total Unique Clients</Typography>
@@ -355,7 +367,7 @@ export default function ClientsManagement() {
             </CardContent>
           </Card>
         </Grid>
-        <Grid item xs={6} sm={3}>
+        <Grid size={{ xs: 6, sm: 3 }}>
           <Card sx={{ borderRadius: 3, border: '1px solid #E2E8F0' }}>
             <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
               <Typography variant="caption" color="text.secondary" fontWeight={600}>Repeat Clients</Typography>
@@ -363,7 +375,7 @@ export default function ClientsManagement() {
             </CardContent>
           </Card>
         </Grid>
-        <Grid item xs={6} sm={3}>
+        <Grid size={{ xs: 6, sm: 3 }}>
           <Card sx={{ borderRadius: 3, border: '1px solid #E2E8F0' }}>
             <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
               <Typography variant="caption" color="text.secondary" fontWeight={600}>Repeat Ratio</Typography>
@@ -373,7 +385,7 @@ export default function ClientsManagement() {
             </CardContent>
           </Card>
         </Grid>
-        <Grid item xs={6} sm={3}>
+        <Grid size={{ xs: 6, sm: 3 }}>
           <Card sx={{ borderRadius: 3, border: '1px solid #E2E8F0' }}>
             <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
               <Typography variant="caption" color="text.secondary" fontWeight={600}>Total Revenue Received</Typography>
@@ -423,9 +435,9 @@ export default function ClientsManagement() {
 
           {/* Filter Bar */}
           <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
-            <TextField size="small" label="From Date" type="date" InputLabelProps={{ shrink: true }} value={dateFrom} onChange={e => setDateFrom(e.target.value)} sx={{ width: 150 }} />
-            <TextField size="small" label="To Date"   type="date" InputLabelProps={{ shrink: true }} value={dateTo}   onChange={e => setDateTo(e.target.value)}   sx={{ width: 150 }} />
-            <TextField size="small" label="Search (name/mobile/email)" value={clientQuery} onChange={e => setClientQuery(e.target.value)} onKeyDown={e => e.key === 'Enter' && loadClients()} sx={{ width: 230 }} />
+            <TextField size="small" label="From Date" type="date" slotProps={{ inputLabel: { shrink: true } }} value={dateFrom} onChange={e => setDateFrom(e.target.value)} sx={{ minWidth: 165 }} />
+            <TextField size="small" label="To Date"   type="date" slotProps={{ inputLabel: { shrink: true } }} value={dateTo}   onChange={e => setDateTo(e.target.value)}   sx={{ minWidth: 165 }} />
+            <TextField size="small" label="Search (name/mobile/email)" value={clientQuery} onChange={e => setClientQuery(e.target.value)} onKeyDown={e => e.key === 'Enter' && loadClients()} sx={{ minWidth: 260, flexGrow: { xs: 1, md: 0 } }} />
             <Button variant="contained" onClick={() => loadClients()} disabled={clientsLoading}>Search</Button>
             <Button variant="outlined"  onClick={handleReset}         disabled={clientsLoading}>Reset</Button>
 
@@ -548,7 +560,25 @@ export default function ClientsManagement() {
                         <TableRow key={`${row.client_key}-details`}>
                           <TableCell colSpan={12} sx={{ p: 0, bgcolor: '#F8FAFC' }}>
                             <Collapse in={isExpanded} timeout="auto" unmountOnExit>
-                              <Box sx={{ p: 2.5, m: 1.5, bgcolor: '#FFFFFF', borderRadius: 2, border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
+                              <Box
+                                sx={{
+                                  p: 2,
+                                  m: 1.5,
+                                  bgcolor: '#FFFFFF',
+                                  borderRadius: 2,
+                                  border: '1px solid #E2E8F0',
+                                  boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+                                  position: 'sticky',
+                                  left: 12,
+                                  width: 'fit-content',
+                                  maxWidth: {
+                                    xs: 'calc(100vw - 32px)',
+                                    sm: 'calc(100vw - 48px)',
+                                    md: 'calc(100vw - 280px)',
+                                  },
+                                  boxSizing: 'border-box',
+                                }}
+                              >
                                 <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} justifyContent="space-between" alignItems={{ md: 'center' }} sx={{ mb: 2 }}>
                                   <Box>
                                     <Typography variant="subtitle2" fontWeight={800} color="primary">
@@ -570,32 +600,32 @@ export default function ClientsManagement() {
                                   </Stack>
                                 </Stack>
 
-                                <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 1.5 }}>
-                                  <Table size="small">
+                                <TopScrollTableContainer sx={{ borderRadius: 1.5 }}>
+                                  <Table size="small" sx={{ minWidth: 1250 }}>
                                     <TableHead sx={{ bgcolor: '#F1F5F9' }}>
-                                      <TableRow sx={{ '& th': { fontWeight: 700, fontSize: '0.72rem' } }}>
-                                        <TableCell>Order Ref</TableCell>
-                                        <TableCell>Date</TableCell>
-                                        <TableCell>Product</TableCell>
-                                        <TableCell>Package</TableCell>
-                                        <TableCell align="right">SMS Qty</TableCell>
-                                        <TableCell align="right">Rate</TableCell>
-                                        <TableCell align="right">Net Price</TableCell>
-                                        <TableCell align="right">Received (incl GST)</TableCell>
-                                        <TableCell align="right">Incentive</TableCell>
-                                        <TableCell>Payment Mode</TableCell>
-                                        <TableCell>Handled By</TableCell>
-                                        <TableCell>Status</TableCell>
-                                        <TableCell align="center">Proof</TableCell>
+                                      <TableRow sx={{ '& th': { fontWeight: 700, fontSize: '0.72rem', whiteSpace: 'nowrap' } }}>
+                                        <TableCell sx={{ minWidth: 110 }}>Order Ref</TableCell>
+                                        <TableCell sx={{ minWidth: 95 }}>Date</TableCell>
+                                        <TableCell sx={{ minWidth: 140 }}>Product</TableCell>
+                                        <TableCell sx={{ minWidth: 90 }}>Package</TableCell>
+                                        <TableCell align="right" sx={{ minWidth: 80 }}>SMS Qty</TableCell>
+                                        <TableCell align="right" sx={{ minWidth: 70 }}>Rate</TableCell>
+                                        <TableCell align="right" sx={{ minWidth: 90 }}>Net Price</TableCell>
+                                        <TableCell align="right" sx={{ minWidth: 125 }}>Received (incl GST)</TableCell>
+                                        <TableCell align="right" sx={{ minWidth: 95 }}>Incentive</TableCell>
+                                        <TableCell sx={{ minWidth: 110 }}>Payment Mode</TableCell>
+                                        <TableCell sx={{ minWidth: 110 }}>Handled By</TableCell>
+                                        <TableCell sx={{ minWidth: 90 }}>Status</TableCell>
+                                        <TableCell align="center" sx={{ minWidth: 80 }}>Proof</TableCell>
                                       </TableRow>
                                     </TableHead>
                                     <TableBody>
                                       {row.purchases?.map((order) => (
-                                        <TableRow key={order.id} hover>
+                                        <TableRow key={order.id} hover sx={{ '& td': { whiteSpace: 'nowrap' } }}>
                                           <TableCell sx={{ fontWeight: 700, fontFamily: 'monospace' }}>
                                             {order.order_reference}
                                           </TableCell>
-                                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                          <TableCell>
                                             {order.date ? new Date(order.date).toLocaleDateString('en-IN') : '—'}
                                           </TableCell>
                                           <TableCell sx={{ fontWeight: 600 }}>{order.product_name}</TableCell>
@@ -612,7 +642,7 @@ export default function ClientsManagement() {
                                             {`${RUPEE}${formatMoney(order.incentive_amount)}`}
                                           </TableCell>
                                           <TableCell>{order.payment_mode || '—'}</TableCell>
-                                          <TableCell sx={{ whiteSpace: 'nowrap' }}>{order.employee_name || 'Staff'}</TableCell>
+                                          <TableCell>{order.employee_name || 'Staff'}</TableCell>
                                           <TableCell>
                                             <Chip
                                               size="small"
@@ -640,13 +670,16 @@ export default function ClientsManagement() {
                                                   </IconButton>
                                                 </Tooltip>
                                               )}
+                                              {!order.kyc_path && !order.screenshot_path && (
+                                                <Typography variant="caption" color="text.secondary">—</Typography>
+                                              )}
                                             </Stack>
                                           </TableCell>
                                         </TableRow>
                                       ))}
                                     </TableBody>
                                   </Table>
-                                </TableContainer>
+                                </TopScrollTableContainer>
                               </Box>
                             </Collapse>
                           </TableCell>

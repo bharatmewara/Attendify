@@ -614,11 +614,11 @@ export default function LeaveManagement() {
             ))}
           </TextField>
           <Grid container spacing={2} sx={{ mt: 0.5 }}>
-            <Grid item xs={12} sm={6}>
-              <TextField fullWidth label="Start Date" type="date" InputLabelProps={{ shrink: true }} value={requestForm.start_date} onChange={(e) => setRequestForm({ ...requestForm, start_date: e.target.value })} />
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth label="Start Date" type="date" value={requestForm.start_date} onChange={(e) => setRequestForm({ ...requestForm, start_date: e.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
             </Grid>
-            <Grid item xs={12} sm={6}>
-              <TextField fullWidth label="End Date" type="date" InputLabelProps={{ shrink: true }} value={requestForm.end_date} onChange={(e) => setRequestForm({ ...requestForm, end_date: e.target.value })} />
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth label="End Date" type="date" value={requestForm.end_date} onChange={(e) => setRequestForm({ ...requestForm, end_date: e.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
             </Grid>
           </Grid>
           {!isEmployee ? (

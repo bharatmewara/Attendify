@@ -1,0 +1,45 @@
+/* Attendify HRMS Global Reset & Input Styles */
+
+@layer base {
+  *, ::before, ::after {
+    box-sizing: border-box;
+  }
+}
+
+/* Native Date, Time, and DateTime Picker Polish */
+input[type="date"],
+input[type="time"],
+input[type="datetime-local"] {
+  font-family: inherit;
+  color: #0F172A;
+  position: relative;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="time"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  filter: opacity(0.6);
+  padding: 2px;
+  border-radius: 4px;
+  transition: filter 0.15s ease-in-out, background-color 0.15s ease-in-out;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="time"]::-webkit-calendar-picker-indicator:hover,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
+  filter: opacity(1);
+  background-color: #F1F5F9;
+}
+
+/* Remove number spin buttons when desired or standardize them */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  opacity: 0.5;
+}
+
+/* Clean text selection */
+::selection {
+  background-color: #E0E7FF;
+  color: #3730A3;
+}

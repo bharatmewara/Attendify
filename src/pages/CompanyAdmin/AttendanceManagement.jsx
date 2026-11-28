@@ -138,16 +138,32 @@ export default function AttendanceManagement() {
 
   const summaryCards = useMemo(
     () => [
+      { label: 'Eligible', value: summary?.eligible_count || summary?.total_eligible || 0, color: '#0F172A' },
       { label: 'Present', value: summary?.present_count || 0, color: '#15803D' },
       { label: 'Absent', value: summary?.absent_count || 0, color: '#DC2626' },
+      { label: 'Late', value: summary?.late_count || 0, color: '#C2410C' },
       { label: 'Half Day', value: summary?.half_day_count || 0, color: '#EA580C' },
-      { label: 'On Leave', value: summary?.leave_count || 0, color: '#D97706' },
+      { label: 'Leave', value: summary?.leave_count || 0, color: '#D97706' },
       { label: 'On Duty', value: summary?.od_count || summary?.on_duty_count || 0, color: '#2563EB' },
-      { label: 'Late Count', value: summary?.late_count || 0, color: '#C2410C' },
+      { label: 'Missing Punch', value: summary?.missing_punch_count || 0, color: '#7C3AED' },
+      { label: 'Not Marked', value: summary?.not_marked_count || 0, color: '#64748B' },
       { label: 'Attendance Rate', value: `${summary?.attendance_percentage ?? 0}%`, color: '#4F46E5' },
     ],
     [summary],
   );
+
+  const absentEmployeesList = useMemo(() => {
+    const list = [];
+    (groupedDays || []).forEach(day => {
+      (day.employees || []).forEach(emp => {
+        const s = String(emp.status || '').toLowerCase();
+        if (s === 'absent' || s === 'not_marked') {
+          list.push({ ...emp, day_date: day.date, day_name: day.day_name });
+        }
+      });
+    });
+    return list;
+  }, [groupedDays]);
 
   const recordSteps = ['Attendance Snapshot', 'Punch Timeline', 'Work Summary'];
 
@@ -192,7 +208,7 @@ export default function AttendanceManagement() {
     if (step === 1) {
       return (
         <Grid container spacing={2}>
-          <Grid item xs={12} sm={6}>
+          <Grid size={{ xs: 12, sm: 6 }}>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
               <Typography variant="subtitle2" color="text.secondary">Punch In</Typography>
               <Typography fontWeight={600}>
@@ -200,7 +216,7 @@ export default function AttendanceManagement() {
               </Typography>
             </Paper>
           </Grid>
-          <Grid item xs={12} sm={6}>
+          <Grid size={{ xs: 12, sm: 6 }}>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
               <Typography variant="subtitle2" color="text.secondary">Punch Out</Typography>
               <Typography fontWeight={600}>
@@ -208,7 +224,7 @@ export default function AttendanceManagement() {
               </Typography>
             </Paper>
           </Grid>
-          <Grid item xs={12} sm={6}>
+          <Grid size={{ xs: 12, sm: 6 }}>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
               <Typography variant="subtitle2" color="text.secondary">Total Hours</Typography>
               <Typography fontWeight={600}>
@@ -216,7 +232,7 @@ export default function AttendanceManagement() {
               </Typography>
             </Paper>
           </Grid>
-          <Grid item xs={12} sm={6}>
+          <Grid size={{ xs: 12, sm: 6 }}>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
               <Typography variant="subtitle2" color="text.secondary">Late Minutes</Typography>
               <Typography fontWeight={600} color={Number(record.late_minutes) > 0 ? 'error.main' : 'text.primary'}>
@@ -292,7 +308,7 @@ export default function AttendanceManagement() {
       </Snackbar>
 
       {/* Summary KPI Cards */}
-      <Grid container spacing={2} columns={{ xs: 2, sm: 4, md: 7 }} sx={{ mb: 3 }}>
+      <Grid container spacing={1.5} columns={{ xs: 2, sm: 4, md: 5, lg: 10 }} sx={{ mb: 3 }}>
         {summaryCards.map((card) => (
           <Grid item xs={1} key={card.label}>
             <Card sx={{ borderRadius: 3, border: '1px solid #E2E8F0', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', height: '100%' }}>
@@ -336,29 +352,29 @@ export default function AttendanceManagement() {
           </Stack>
 
           <Grid container spacing={2} alignItems="center">
-            <Grid item xs={12} sm={6} md={2.5}>
+            <Grid size={{ xs: 12, sm: 6, md: 2.5 }}>
               <TextField
                 fullWidth
                 size="small"
                 label="Start Date"
                 type="date"
-                InputLabelProps={{ shrink: true }}
                 value={filters.start_date}
                 onChange={(e) => setFilters({ ...filters, start_date: e.target.value })}
+                slotProps={{ inputLabel: { shrink: true } }}
               />
             </Grid>
-            <Grid item xs={12} sm={6} md={2.5}>
+            <Grid size={{ xs: 12, sm: 6, md: 2.5 }}>
               <TextField
                 fullWidth
                 size="small"
                 label="End Date"
                 type="date"
-                InputLabelProps={{ shrink: true }}
                 value={filters.end_date}
                 onChange={(e) => setFilters({ ...filters, end_date: e.target.value })}
+                slotProps={{ inputLabel: { shrink: true } }}
               />
             </Grid>
-            <Grid item xs={12} sm={6} md={3}>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <TextField
                 fullWidth
                 size="small"
@@ -375,7 +391,7 @@ export default function AttendanceManagement() {
                 ))}
               </TextField>
             </Grid>
-            <Grid item xs={12} sm={6} md={2}>
+            <Grid size={{ xs: 12, sm: 6, md: 2 }}>
               <TextField
                 fullWidth
                 size="small"
@@ -387,11 +403,13 @@ export default function AttendanceManagement() {
                 <MenuItem value="">All Statuses</MenuItem>
                 <MenuItem value="present">Present</MenuItem>
                 <MenuItem value="absent">Absent</MenuItem>
-                <MenuItem value="on_leave">On Leave</MenuItem>
+                <MenuItem value="not_marked">Not Marked</MenuItem>
                 <MenuItem value="half_day">Half Day</MenuItem>
+                <MenuItem value="on_leave">On Leave</MenuItem>
+                <MenuItem value="on_duty">On Duty</MenuItem>
               </TextField>
             </Grid>
-            <Grid item xs={12} sm={6} md={2}>
+            <Grid size={{ xs: 12, sm: 6, md: 2 }}>
               <TextField
                 fullWidth
                 size="small"
@@ -420,6 +438,7 @@ export default function AttendanceManagement() {
         <Tabs value={activeTab} onChange={(_e, val) => setActiveTab(val)}>
           <Tab label={`Date-wise Grouping (${groupedDays.length} days)`} />
           <Tab label={`All Flat Records (${records.length} entries)`} />
+          <Tab label={`Absent & Unmarked (${absentEmployeesList.length} records)`} />
         </Tabs>
       </Box>
 
@@ -594,7 +613,12 @@ export default function AttendanceManagement() {
                             </TableCell>
                             <TableCell>
                               <Chip
-                                label={record.status === 'on_duty' ? 'ON DUTY' : record.hl_applied ? 'HALF DAY (HL)' : (record.status ? String(record.status).toUpperCase() : 'UNKNOWN')}
+                                label={
+                                  record.status === 'on_duty' ? 'ON DUTY' :
+                                  record.status === 'not_marked' ? 'NOT MARKED' :
+                                  record.hl_applied ? 'HALF DAY (HL)' :
+                                  (record.status ? String(record.status).toUpperCase() : 'UNKNOWN')
+                                }
                                 size="small"
                                 color={
                                   record.status === 'on_duty' ? 'primary' :
@@ -606,6 +630,7 @@ export default function AttendanceManagement() {
                                 }
                                 sx={
                                   record.status === 'on_duty' ? { fontWeight: 700, bgcolor: '#2563eb', color: '#fff' } :
+                                  record.status === 'not_marked' ? { fontWeight: 700, bgcolor: '#e2e8f0', color: '#475569' } :
                                   record.hl_applied ? { fontWeight: 700, bgcolor: '#ea580c', color: '#fff' } : {}
                                 }
                               />
@@ -708,6 +733,91 @@ export default function AttendanceManagement() {
                       <TableCell colSpan={8} align="center" sx={{ py: 3 }}>
                         <Typography variant="body2" color="text.secondary">
                           {recordsLoading ? 'Loading records…' : 'No records found for current filters.'}
+                        </Typography>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* TAB 2: ABSENT & UNMARKED EMPLOYEES */}
+      {activeTab === 2 && (
+        <Card sx={{ borderRadius: 3, border: '1px solid #E2E8F0', overflow: 'hidden' }}>
+          <Box sx={{ p: 2.5, bgcolor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+            <Box>
+              <Typography variant="h6" fontWeight={700}>
+                Absent & Unmarked Employees ({absentEmployeesList.length})
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                Eligible employees who have not marked attendance or are recorded absent for the selected period
+              </Typography>
+            </Box>
+          </Box>
+          <CardContent sx={{ p: 0 }}>
+            <TableContainer>
+              <Table size="small">
+                <TableHead sx={{ bgcolor: '#F8FAFC' }}>
+                  <TableRow>
+                    <TableCell sx={{ fontWeight: 700 }}>Date</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Employee</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Department & Role</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Shift</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Status</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Reason / Remarks</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {absentEmployeesList.map((emp, idx) => (
+                    <TableRow key={emp.id || `${emp.employee_id}_${emp.day_date || emp.work_date}_${idx}`} hover>
+                      <TableCell sx={{ fontWeight: 600 }}>
+                        {formatDateKey(emp.day_date || emp.work_date, { weekday: 'short', month: 'short', day: 'numeric' })}
+                      </TableCell>
+                      <TableCell sx={{ fontWeight: 600 }}>
+                        {emp.first_name} {emp.last_name}
+                        <Typography variant="caption" display="block" color="text.secondary">
+                          {emp.employee_code || `EMP-${emp.employee_id}`}
+                        </Typography>
+                      </TableCell>
+                      <TableCell>
+                        <Typography variant="body2">{emp.department_name || 'General'}</Typography>
+                        <Typography variant="caption" color="text.secondary">{emp.designation_name || 'Staff'}</Typography>
+                      </TableCell>
+                      <TableCell>
+                        <Typography variant="body2" fontWeight={500}>{emp.shift_name || 'General Shift'}</Typography>
+                        {emp.shift_start && emp.shift_end && (
+                          <Typography variant="caption" color="text.secondary">
+                            {formatDisplayTime(emp.shift_start)} – {formatDisplayTime(emp.shift_end)}
+                          </Typography>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Chip
+                          label={emp.status === 'not_marked' ? 'NOT MARKED' : 'ABSENT'}
+                          size="small"
+                          color={emp.status === 'not_marked' ? 'default' : 'error'}
+                          sx={{
+                            fontWeight: 700,
+                            ...(emp.status === 'not_marked' ? { bgcolor: '#e2e8f0', color: '#475569' } : {})
+                          }}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Typography variant="caption" color="text.secondary">
+                          {emp.notes || (emp.status === 'not_marked' ? 'Pending Punch / Not Marked' : 'Absent (No Punch)')}
+                        </Typography>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {absentEmployeesList.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
+                        <CheckCircle sx={{ color: '#15803d', fontSize: 36, mb: 1, display: 'block', mx: 'auto' }} />
+                        <Typography variant="body2" fontWeight={600} color="text.secondary">
+                          No absent or unmarked employees found for the selected period.
                         </Typography>
                       </TableCell>
                     </TableRow>

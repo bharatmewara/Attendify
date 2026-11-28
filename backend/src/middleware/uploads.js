@@ -8,11 +8,15 @@ const __dirname = path.dirname(__filename);
 const uploadsDir = path.join(__dirname, '../../uploads');
 const logosDir = path.join(uploadsDir, 'logos');
 const kycDir = path.join(uploadsDir, 'kyc');
+const sealsDir = path.join(uploadsDir, 'seals');
+const signaturesDir = path.join(uploadsDir, 'signatures');
 
 // Ensure directories exist (called from server.js too)
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 if (!fs.existsSync(logosDir)) fs.mkdirSync(logosDir, { recursive: true });
 if (!fs.existsSync(kycDir)) fs.mkdirSync(kycDir, { recursive: true });
+if (!fs.existsSync(sealsDir)) fs.mkdirSync(sealsDir, { recursive: true });
+if (!fs.existsSync(signaturesDir)) fs.mkdirSync(signaturesDir, { recursive: true });
 
 const companyStorage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -20,8 +24,12 @@ const companyStorage = multer.diskStorage({
       cb(null, logosDir);
     } else if (file.fieldname === 'kyc') {
       cb(null, kycDir);
+    } else if (file.fieldname === 'company_seal' || file.fieldname === 'seal') {
+      cb(null, sealsDir);
+    } else if (file.fieldname === 'authorized_signature' || file.fieldname === 'signature') {
+      cb(null, signaturesDir);
     } else {
-      cb(new Error('Invalid file field - use logo or kyc'));
+      cb(null, logosDir);
     }
   },
   filename: (req, file, cb) => {

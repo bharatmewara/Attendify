@@ -13,6 +13,7 @@ import {
   DialogTitle,
   Divider,
   FormControlLabel,
+  Grid,
   IconButton,
   Menu,
   MenuItem,
@@ -211,6 +212,30 @@ export default function IncentivesManagement() {
     }
   };
 
+  const [configuredTargets, setConfiguredTargets] = useState([]);
+
+  const loadConfiguredTargets = async (m = targetsMonth, y = targetsYear) => {
+    try {
+      const res = await apiRequest(`/incentives/targets/monthly?month=${m}&year=${y}`);
+      setConfiguredTargets(Array.isArray(res) ? res : (res ? [res] : []));
+    } catch {
+      setConfiguredTargets([]);
+    }
+  };
+
+  useEffect(() => {
+    loadConfiguredTargets(targetsMonth, targetsYear);
+  }, [targetsMonth, targetsYear]);
+
+  useEffect(() => {
+    if (targetEmployeeId && configuredTargets.length > 0) {
+      const found = configuredTargets.find((t) => Number(t.employee_id) === Number(targetEmployeeId));
+      if (found) {
+        setTargetSalesAmount(Number(found.target_sales_amount || 0));
+      }
+    }
+  }, [targetEmployeeId, configuredTargets]);
+
   const saveMonthlyTargets = async () => {
     try {
       const payload = {
@@ -219,8 +244,10 @@ export default function IncentivesManagement() {
         target_sales_amount: Number(targetSalesAmount || 0),
         ...(targetEmployeeId ? { employee_id: Number(targetEmployeeId) } : {}),
       };
-      await apiRequest('/incentives/targets/monthly', { method: 'PUT', body: payload });
-      setMessage({ type: 'success', text: 'Monthly targets updated.' });
+      const res = await apiRequest('/incentives/targets/monthly', { method: 'PUT', body: payload });
+      setMessage({ type: 'success', text: `Monthly targets saved successfully (${res.count || 1} employee${(res.count || 1) > 1 ? 's' : ''} updated).` });
+      await loadConfiguredTargets(targetsMonth, targetsYear);
+      await loadPerformance(targetsMonth, targetsYear);
     } catch (error) {
       setMessage({ type: 'error', text: error.message });
     }
@@ -718,53 +745,138 @@ export default function IncentivesManagement() {
               </Table>
             </TableContainer>
 
-            <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ mt: 2 }} alignItems={{ xs: 'stretch', md: 'center' }}>
-              <Button variant="outlined" onClick={() => setTierDraft((current) => [...(current || []), { min_sales_amount: 0, target_total_salary: 0 }])}>
-                Add Tier
-              </Button>
-              <Divider flexItem orientation="vertical" sx={{ display: { xs: 'none', md: 'block' } }} />
-              <Typography fontWeight={700}>Monthly Target</Typography>
-              <TextField
+            <Box sx={{ mt: 2, display: 'flex', justifyContent: 'flex-start' }}>
+              <Button
+                variant="outlined"
                 size="small"
-                label="Month"
-                type="number"
-                value={targetsMonth}
-                onChange={(e) => setTargetsMonth(Math.max(1, Math.min(12, Number(e.target.value) || 1)))}
-                inputProps={{ min: 1, max: 12 }}
-                sx={{ width: { xs: '100%', sm: 120 } }}
-              />
-              <TextField
-                size="small"
-                label="Year"
-                type="number"
-                value={targetsYear}
-                onChange={(e) => setTargetsYear(Number(e.target.value) || now.getFullYear())}
-                sx={{ width: { xs: '100%', sm: 140 } }}
-              />
-              <TextField
-                size="small"
-                select
-                label="Employee"
-                value={targetEmployeeId}
-                onChange={(e) => setTargetEmployeeId(e.target.value)}
-                sx={{ minWidth: 220 }}
+                onClick={() => setTierDraft((current) => [...(current || []), { min_sales_amount: 0, target_total_salary: 0 }])}
               >
-                <MenuItem value="">All Employees</MenuItem>
-                {employees.map((e) => (
-                  <MenuItem key={e.id} value={String(e.id)}>{e.first_name} {e.last_name} ({e.employee_code || 'N/A'})</MenuItem>
-                ))}
-              </TextField>
-              <TextField
-                size="small"
-                label="Target Sales"
-                type="number"
-                value={targetSalesAmount}
-                onChange={(e) => setTargetSalesAmount(e.target.value)}
-                inputProps={{ min: 0 }}
-                sx={{ width: { xs: '100%', sm: 160 } }}
-              />
-              <Button variant="contained" onClick={saveMonthlyTargets}>Save Target</Button>
-            </Stack>
+                + Add Tier
+              </Button>
+            </Box>
+
+            <Divider sx={{ my: 3 }} />
+
+            {/* Monthly Target Assignment Section */}
+            <Box>
+              <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 0.5 }}>
+                Monthly Employee Sales Target
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                Configure targets for individual employees or across all active staff for a specific performance month and year.
+              </Typography>
+
+              <Grid container spacing={2} alignItems="center" sx={{ mb: 2 }}>
+                <Grid size={{ xs: 6, sm: 2, md: 1.5 }}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    label="Month"
+                    type="number"
+                    value={targetsMonth}
+                    onChange={(e) => setTargetsMonth(Math.max(1, Math.min(12, Number(e.target.value) || 1)))}
+                    slotProps={{ htmlInput: { min: 1, max: 12 } }}
+                  />
+                </Grid>
+                <Grid size={{ xs: 6, sm: 2, md: 1.5 }}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    label="Year"
+                    type="number"
+                    value={targetsYear}
+                    onChange={(e) => setTargetsYear(Number(e.target.value) || now.getFullYear())}
+                    slotProps={{ htmlInput: { min: 2020, max: 2099 } }}
+                  />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 4, md: 3.5 }}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    select
+                    label="Employee"
+                    value={targetEmployeeId}
+                    onChange={(e) => setTargetEmployeeId(e.target.value)}
+                  >
+                    <MenuItem value="">All Employees</MenuItem>
+                    {employees.map((e) => (
+                      <MenuItem key={e.id} value={String(e.id)}>
+                        {e.first_name} {e.last_name} ({e.employee_code || `EMP-${e.id}`})
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
+                <Grid size={{ xs: 12, sm: 4, md: 3.5 }}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    label="Target Sales Amount (₹)"
+                    type="number"
+                    value={targetSalesAmount}
+                    onChange={(e) => setTargetSalesAmount(e.target.value)}
+                    slotProps={{ htmlInput: { min: 0 } }}
+                  />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 12, md: 2 }}>
+                  <Button
+                    fullWidth
+                    variant="contained"
+                    onClick={saveMonthlyTargets}
+                    sx={{ height: 42, fontWeight: 700 }}
+                  >
+                    Save Target
+                  </Button>
+                </Grid>
+              </Grid>
+
+              {/* Configured Targets for Selected Month/Year */}
+              {configuredTargets.length > 0 && (
+                <TableContainer component={Paper} variant="outlined" sx={{ mt: 2, maxHeight: 220 }}>
+                  <Table size="small" stickyHeader>
+                    <TableHead>
+                      <TableRow sx={{ '& th': { bgcolor: '#F8FAFC', fontWeight: 700 } }}>
+                        <TableCell>Employee</TableCell>
+                        <TableCell align="right">Monthly Target (₹)</TableCell>
+                        <TableCell align="center">Month / Year</TableCell>
+                        <TableCell align="right">Action</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {configuredTargets.map((ct) => {
+                        const empObj = employees.find((e) => e.id === ct.employee_id);
+                        return (
+                          <TableRow key={`${ct.employee_id}_${ct.month}_${ct.year}`} hover>
+                            <TableCell sx={{ fontWeight: 600 }}>
+                              {empObj ? `${empObj.first_name} ${empObj.last_name}` : `Employee #${ct.employee_id}`}
+                              <Typography variant="caption" display="block" color="text.secondary">
+                                {empObj?.employee_code || `EMP-${ct.employee_id}`}
+                              </Typography>
+                            </TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 700, color: 'primary.main' }}>
+                              ₹{Number(ct.target_sales_amount || 0).toLocaleString()}
+                            </TableCell>
+                            <TableCell align="center">
+                              {ct.month} / {ct.year}
+                            </TableCell>
+                            <TableCell align="right">
+                              <Button
+                                size="small"
+                                onClick={() => {
+                                  setTargetEmployeeId(String(ct.employee_id));
+                                  setTargetSalesAmount(Number(ct.target_sales_amount || 0));
+                                }}
+                              >
+                                Edit
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              )}
+            </Box>
           </CardContent>
         </Card>
 
@@ -916,6 +1028,9 @@ export default function IncentivesManagement() {
                 <TextField fullWidth label="Client Mobile 1" value={editForm.client_mobile_1} onChange={(e) => setEditForm({ ...editForm, client_mobile_1: e.target.value })} />
                 <TextField fullWidth label="Client Mobile 2" value={editForm.client_mobile_2} onChange={(e) => setEditForm({ ...editForm, client_mobile_2: e.target.value })} />
                 <TextField fullWidth label="Client Email" value={editForm.client_email} onChange={(e) => setEditForm({ ...editForm, client_email: e.target.value })} />
+              </Stack>
+
+              <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5}>
                 <TextField fullWidth label="Client Username" value={editForm.client_username} onChange={(e) => setEditForm({ ...editForm, client_username: e.target.value })} />
                 <TextField fullWidth label="Client Panel Username" value={editForm.client_panel_username} onChange={(e) => setEditForm({ ...editForm, client_panel_username: e.target.value })} />
                 <TextField fullWidth label="Client Panel Password" type="password" value={editForm.client_panel_password} onChange={(e) => setEditForm({ ...editForm, client_panel_password: e.target.value })} helperText="Leave blank to keep existing password." />

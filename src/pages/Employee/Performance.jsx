@@ -237,7 +237,6 @@ export default function EmployeePerformance() {
                     <TableCell>Payment</TableCell>
                     <TableCell>SMS Qty</TableCell>
                     <TableCell align="right">Gross Price (₹)</TableCell>
-                    <TableCell align="center">Rule %</TableCell>
                     <TableCell align="right">Sales Contribution (₹)</TableCell>
                     <TableCell align="right">Incentive (₹)</TableCell>
                     <TableCell>Mobile</TableCell>
@@ -257,14 +256,6 @@ export default function EmployeePerformance() {
                       <TableCell>{row.payment_mode || 'N/A'}</TableCell>
                       <TableCell>{row.sms_quantity ?? '—'}</TableCell>
                       <TableCell align="right">₹{Number(row.price_gross || row.price || 0).toLocaleString()}</TableCell>
-                      <TableCell align="center">
-                        <Chip
-                          size="small"
-                          label={row.rule_percentage ? `${row.rule_percentage}%` : '0%'}
-                          color={row.rule_percentage ? 'primary' : 'default'}
-                          variant="outlined"
-                        />
-                      </TableCell>
                       <TableCell align="right" sx={{ fontWeight: 700, color: 'primary.main' }}>
                         ₹{Number(row.sales_contribution !== undefined ? row.sales_contribution : row.price || 0).toLocaleString()}
                       </TableCell>
@@ -285,7 +276,7 @@ export default function EmployeePerformance() {
                   ))}
                   {(data?.details || []).length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={15}>
+                      <TableCell colSpan={14}>
                         <Typography variant="body2" color="text.secondary">No approved sales found for this month.</Typography>
                       </TableCell>
                     </TableRow>
@@ -360,7 +351,6 @@ export default function EmployeePerformance() {
                             <TableCell>Payment</TableCell>
                             <TableCell>SMS Qty</TableCell>
                             <TableCell align="right">Gross Price (₹)</TableCell>
-                            <TableCell align="center">Rule %</TableCell>
                             <TableCell align="right">Sales Contribution (₹)</TableCell>
                             <TableCell align="right">Incentive (₹)</TableCell>
                             <TableCell>Mobile</TableCell>
@@ -380,14 +370,6 @@ export default function EmployeePerformance() {
                               <TableCell>{row.payment_mode || 'N/A'}</TableCell>
                               <TableCell>{row.sms_quantity ?? '—'}</TableCell>
                               <TableCell align="right">₹{Number(row.price_gross || row.price || 0).toLocaleString()}</TableCell>
-                              <TableCell align="center">
-                                <Chip
-                                  size="small"
-                                  label={row.rule_percentage ? `${row.rule_percentage}%` : '0%'}
-                                  color={row.rule_percentage ? 'primary' : 'default'}
-                                  variant="outlined"
-                                />
-                              </TableCell>
                               <TableCell align="right" sx={{ fontWeight: 700, color: 'primary.main' }}>
                                 ₹{Number(row.sales_contribution !== undefined ? row.sales_contribution : row.price || 0).toLocaleString()}
                               </TableCell>
@@ -408,7 +390,7 @@ export default function EmployeePerformance() {
                           ))}
                           {(g.details || []).length === 0 ? (
                             <TableRow>
-                              <TableCell colSpan={15}>
+                              <TableCell colSpan={14}>
                                 <Typography variant="body2" color="text.secondary">No records.</Typography>
                               </TableCell>
                             </TableRow>

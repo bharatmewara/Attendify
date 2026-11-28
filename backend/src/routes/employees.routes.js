@@ -653,10 +653,10 @@ router.patch('/:id/toggle-active', authenticate, authorize('company_admin', 'sup
     // Sync status and exit_date on employees table
     await query(
       `UPDATE employees
-       SET status = $1,
-           exit_date = CASE WHEN $1 = 'active' THEN NULL ELSE COALESCE(exit_date, CURRENT_DATE) END,
+       SET status = $1::varchar,
+           exit_date = CASE WHEN $1::varchar = 'active' THEN NULL ELSE COALESCE(exit_date, CURRENT_DATE) END,
            updated_at = NOW()
-       WHERE id = $2`,
+       WHERE id = $2::int`,
       [newActive ? 'active' : 'inactive', emp.id],
     );
 
@@ -672,8 +672,9 @@ router.patch('/:id/toggle-active', authenticate, authorize('company_admin', 'sup
     });
 
     res.json({
-      message: `${emp.first_name} ${emp.last_name} has been ${newActive ? 'activated' : 'deactivated'}.`,
+      message: `${emp.first_name} ${emp.last_name} has been ${newActive ? 'activated' : 'deactivated'} successfully.`,
       is_active: newActive,
+      status: newActive ? 'active' : 'inactive',
     });
   } catch (error) {
     console.error('Toggle active error:', error);

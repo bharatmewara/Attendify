@@ -199,6 +199,31 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
       { clients_total: 0, sales_total: 0, sales_gross_total: 0, transaction_amount_total: 0, incentives_total: 0, new_count: 0, renew_count: 0 },
     );
 
+    const orgBreakdownResult = await query(
+      `SELECT
+         status,
+         COALESCE(SUM(incentive_amount), 0)::decimal(12,2) AS total_amount
+       FROM incentive_submissions
+       WHERE company_id = $1::int
+         AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $2
+         AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $3
+       GROUP BY status`,
+      [companyId, targetMonth, targetYear],
+    );
+    let orgPending = 0, orgApproved = 0, orgPaid = 0;
+    for (const bRow of orgBreakdownResult.rows) {
+      const bAmt = Number(bRow.total_amount || 0);
+      const bStatus = String(bRow.status || '').toLowerCase();
+      if (bStatus === 'pending') orgPending = roundMoney(orgPending + bAmt);
+      else if (bStatus === 'approved') orgApproved = roundMoney(orgApproved + bAmt);
+      else if (bStatus === 'paid') orgPaid = roundMoney(orgPaid + bAmt);
+    }
+    orgSummary.incentives_pending = orgPending;
+    orgSummary.incentives_approved = orgApproved > 0 ? orgApproved : orgSummary.incentives_total;
+    orgSummary.incentives_paid = orgPaid;
+    orgSummary.incentives_earned = roundMoney(orgSummary.incentives_approved + orgPaid);
+    orgSummary.incentives_estimated = roundMoney(orgPending + orgSummary.incentives_earned);
+
     return {
       month: targetMonth,
       year: targetYear,
@@ -306,12 +331,47 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
 
   const payment_breakdown = Array.from(paymentGroups.values()).sort((a, b) => b.transaction_total - a.transaction_total);
 
+  // Incentive breakdown by status (pending, approved, paid)
+  const breakdownResult = await query(
+    `SELECT
+       status,
+       COALESCE(SUM(incentive_amount), 0)::decimal(12,2) AS total_amount,
+       COUNT(*)::int AS count
+     FROM incentive_submissions
+     WHERE company_id = $1::int
+       AND employee_id = $2::int
+       AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $3
+       AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $4
+     GROUP BY status`,
+    [companyId, employeeId, targetMonth, targetYear],
+  );
+
+  let incPending = 0;
+  let incApproved = 0;
+  let incPaid = 0;
+
+  for (const bRow of breakdownResult.rows) {
+    const bAmt = Number(bRow.total_amount || 0);
+    const bStatus = String(bRow.status || '').toLowerCase();
+    if (bStatus === 'pending') incPending = roundMoney(incPending + bAmt);
+    else if (bStatus === 'approved') incApproved = roundMoney(incApproved + bAmt);
+    else if (bStatus === 'paid') incPaid = roundMoney(incPaid + bAmt);
+  }
+
+  const incEarned = roundMoney(incApproved + incPaid);
+  const incEstimated = roundMoney(incPending + incApproved + incPaid);
+
   const summary = {
     clients_total: detailsResult.rows.length,
     sales_total: salesContributionTotal,
     sales_gross_total: transactionGrossTotal,
     transaction_amount_total: transactionNetTotal,
-    incentives_total: incentivesTotal,
+    incentives_total: incApproved > 0 ? incApproved : incentivesTotal,
+    incentives_pending: incPending,
+    incentives_approved: incApproved > 0 ? incApproved : incentivesTotal,
+    incentives_paid: incPaid,
+    incentives_earned: incEarned > 0 ? incEarned : incentivesTotal,
+    incentives_estimated: incEstimated > 0 ? incEstimated : (incentivesTotal + incPending),
     sms_total: smsTotal,
     new_count: newCount,
     renew_count: renewCount,

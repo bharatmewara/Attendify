@@ -98,15 +98,15 @@ export default function EmployeeProfileDialog({ open, onClose, employeeId }) {
 
             {tab === 0 ? (
               <Grid container spacing={2}>
-                <Grid item xs={12} md={3}><Stat label="Email" value={employee.email || '-'} /></Grid>
-                <Grid item xs={12} md={3}><Stat label="Phone" value={employee.phone || '-'} /></Grid>
-                <Grid item xs={12} md={3}><Stat label="Employment Type" value={employee.employment_type || '-'} /></Grid>
-                <Grid item xs={12} md={3}><Stat label="Status" value={employee.status || '-'} /></Grid>
-                <Grid item xs={12} md={3}><Stat label="Current Shift" value={profile.shift?.name || '-'} /></Grid>
-                <Grid item xs={12} md={3}><Stat label="Salary" value={currency(profile.salary?.basic_salary)} /></Grid>
-                <Grid item xs={12} md={3}><Stat label="Present Days" value={attendance.summary?.present_count || 0} /></Grid>
-                <Grid item xs={12} md={3}><Stat label="Pending Leaves" value={requests.filter((item) => item.status === 'pending').length} /></Grid>
-                <Grid item xs={12}>
+                <Grid size={{ xs: 12, md: 3 }}><Stat label="Email" value={employee.email || '-'} /></Grid>
+                <Grid size={{ xs: 12, md: 3 }}><Stat label="Phone" value={employee.phone || '-'} /></Grid>
+                <Grid size={{ xs: 12, md: 3 }}><Stat label="Employment Type" value={employee.employment_type || '-'} /></Grid>
+                <Grid size={{ xs: 12, md: 3 }}><Stat label="Status" value={employee.status || '-'} /></Grid>
+                <Grid size={{ xs: 12, md: 3 }}><Stat label="Current Shift" value={profile.shift?.name || '-'} /></Grid>
+                <Grid size={{ xs: 12, md: 3 }}><Stat label="Salary" value={currency(profile.salary?.basic_salary)} /></Grid>
+                <Grid size={{ xs: 12, md: 3 }}><Stat label="Present Days" value={attendance.summary?.present_count || 0} /></Grid>
+                <Grid size={{ xs: 12, md: 3 }}><Stat label="Pending Leaves" value={requests.filter((item) => item.status === 'pending').length} /></Grid>
+                <Grid size={{ xs: 12 }}>
                   <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
                     <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>
                       Basic Information
@@ -156,7 +156,7 @@ export default function EmployeeProfileDialog({ open, onClose, employeeId }) {
 
             {tab === 2 ? (
               <Grid container spacing={2}>
-                <Grid item xs={12} md={5}>
+                <Grid size={{ xs: 12, md: 5 }}>
                   <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
                     <Typography fontWeight={700} sx={{ mb: 1.5 }}>Leave Balance</Typography>
                     {balances.map((balance) => (
@@ -174,7 +174,7 @@ export default function EmployeeProfileDialog({ open, onClose, employeeId }) {
                     ))}
                   </Paper>
                 </Grid>
-                <Grid item xs={12} md={7}>
+                <Grid size={{ xs: 12, md: 7 }}>
                   <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden' }}>
                     <Table size="small">
                       <TableHead>

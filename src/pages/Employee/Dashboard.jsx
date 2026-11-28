@@ -188,6 +188,12 @@ export default function EmployeeDashboard() {
   const perfEstClientsLeft =
     perfLeft !== null && perfAvgSale && perfAvgSale > 0 ? Math.max(0, Math.ceil(perfLeft / perfAvgSale)) : null;
 
+  const incApproved = perfSummary?.incentives_approved !== undefined ? Number(perfSummary.incentives_approved) : perfIncentives;
+  const incPending = perfSummary?.incentives_pending !== undefined ? Number(perfSummary.incentives_pending) : 0;
+  const incPaid = perfSummary?.incentives_paid !== undefined ? Number(perfSummary.incentives_paid) : 0;
+  const incEarned = perfSummary?.incentives_earned !== undefined ? Number(perfSummary.incentives_earned) : (incApproved + incPaid);
+  const incEstimated = perfSummary?.incentives_estimated !== undefined ? Number(perfSummary.incentives_estimated) : (incPending + incEarned);
+
   const nowMonth = useMemo(() => {
     const d = new Date();
     return { month: d.getMonth() + 1, year: d.getFullYear() };
@@ -369,48 +375,48 @@ export default function EmployeeDashboard() {
               <Grid container spacing={2} alignItems="stretch">
                 <Grid item xs={12} sm={6} md={2}>
                   <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Sales</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>{perfSales.toLocaleString()}</Typography>
-                    <Typography variant="caption" sx={{ visibility: 'hidden' }}>.</Typography>
+                    <Typography variant="caption" color="text.secondary">Sales Contribution</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'primary.main' }}>₹{perfSales.toLocaleString()}</Typography>
+                    <Typography variant="caption" color="text.secondary">{perfClients} client{perfClients !== 1 ? 's' : ''}</Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={6} md={2}>
                   <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Target</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>{perfTarget ? perfTarget.toLocaleString() : 'Not set'}</Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      {perfLeft !== null ? `Left: ${perfLeft.toLocaleString()}` : ' '}
+                    <Typography variant="caption" color="text.secondary">Monthly Target</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>{perfTarget ? `₹${perfTarget.toLocaleString()}` : 'Not set'}</Typography>
+                    <Typography variant="caption" color={perfLeft && perfLeft > 0 ? 'warning.main' : 'success.main'}>
+                      {perfLeft !== null ? (perfLeft > 0 ? `Left: ₹${perfLeft.toLocaleString()}` : 'Target Achieved!') : ' '}
                     </Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={6} md={2}>
                   <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Approved Incentives</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>{perfIncentives.toFixed(2)}</Typography>
-                    <Typography variant="caption" sx={{ visibility: 'hidden' }}>.</Typography>
+                    <Typography variant="caption" color="text.secondary">Earned Incentives</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'success.main' }}>₹{incEarned.toFixed(2)}</Typography>
+                    <Typography variant="caption" color="text.secondary">Approved + Paid</Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={6} md={2}>
                   <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Pending Incentives</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>{pendingIncentiveThisMonth.toFixed(2)}</Typography>
+                    <Typography variant="caption" color="text.secondary">Pending Review</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'warning.main' }}>₹{incPending.toFixed(2)}</Typography>
                     <Typography variant="caption" color="text.secondary">
-                      {pendingThisMonth.length ? `Requests: ${pendingThisMonth.length}` : ' '}
+                      {pendingThisMonth.length ? `${pendingThisMonth.length} pending` : 'All reviewed'}
                     </Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={6} md={2}>
                   <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Clients</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>{perfClients}</Typography>
-                    <Typography variant="caption" sx={{ visibility: 'hidden' }}>.</Typography>
+                    <Typography variant="caption" color="text.secondary">Paid Incentives</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'info.main' }}>₹{incPaid.toFixed(2)}</Typography>
+                    <Typography variant="caption" color="text.secondary">Processed in salary</Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={6} md={2}>
                   <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">SMS Qty</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>{perfSms.toLocaleString()}</Typography>
-                    <Typography variant="caption" sx={{ visibility: 'hidden' }}>.</Typography>
+                    <Typography variant="caption" color="text.secondary">Estimated (Potential)</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>₹{incEstimated.toFixed(2)}</Typography>
+                    <Typography variant="caption" color="text.secondary">All submissions</Typography>
                   </Paper>
                 </Grid>
               </Grid>
