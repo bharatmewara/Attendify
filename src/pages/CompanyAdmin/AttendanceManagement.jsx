@@ -13,6 +13,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Grid,
   IconButton,
   InputAdornment,
@@ -23,6 +24,7 @@ import {
   Step,
   StepLabel,
   Stepper,
+  Switch,
   Tab,
   Table,
   TableBody,
@@ -85,6 +87,7 @@ export default function AttendanceManagement() {
     employee_id: '',
     status: '',
     search: '',
+    active_only: true,
   });
   const [message, setMessage] = useState({ type: '', text: '' });
 
@@ -96,21 +99,31 @@ export default function AttendanceManagement() {
       if (filters.employee_id) params.append('employee_id', filters.employee_id);
       if (filters.status) params.append('status', filters.status);
       if (filters.search) params.append('search', filters.search);
+      params.append('active_only', filters.active_only ? 'true' : 'false');
 
       setGroupedLoading(true);
       setRecordsLoading(true);
 
+      const empUrl = filters.active_only ? '/employees?active_only=true' : '/employees';
       const [groupedData, recordsData, summaryData, employeesData] = await Promise.all([
         apiRequest(`/attendance/daily-grouped?${params.toString()}`).catch(() => ({ dates: [] })),
         apiRequest(`/attendance/records?${params.toString()}`).catch(() => []),
         apiRequest(`/attendance/summary?${params.toString()}`).catch(() => null),
-        apiRequest('/employees').catch(() => []),
+        apiRequest(empUrl).catch(() => []),
       ]);
+
+      const visibleEmployees = filters.active_only
+        ? (employeesData || []).filter((e) => e.status === 'active' && e.is_active !== false)
+        : (employeesData || []);
+
+      if (filters.employee_id && !visibleEmployees.some((e) => String(e.id) === String(filters.employee_id))) {
+        setFilters((prev) => ({ ...prev, employee_id: '' }));
+      }
 
       setGroupedDays(groupedData?.dates || []);
       setRecords(recordsData || []);
       setSummary(summaryData);
-      setEmployees(employeesData || []);
+      setEmployees(visibleEmployees);
     } catch (error) {
       setMessage({ type: 'error', text: error.message });
     } finally {
@@ -131,7 +144,7 @@ export default function AttendanceManagement() {
   useEffect(() => {
     loadData();
     loadEarlyReleases();
-  }, [filters.start_date, filters.end_date, filters.employee_id, filters.status]);
+  }, [filters.start_date, filters.end_date, filters.employee_id, filters.status, filters.active_only]);
 
   const handleDeclareEarlyRelease = async () => {
     if (!earlyReleaseForm.release_date) {
@@ -418,12 +431,37 @@ export default function AttendanceManagement() {
       {/* Filters Bar */}
       <Card sx={{ mb: 3, borderRadius: 3, border: '1px solid #E2E8F0' }}>
         <CardContent sx={{ p: 2.5 }}>
-          {/* Quick Date Presets */}
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 2 }}>
-            <Chip label="Today" size="small" variant="outlined" onClick={() => applyQuickRange('today')} sx={{ cursor: 'pointer' }} />
-            <Chip label="This Week" size="small" variant="outlined" onClick={() => applyQuickRange('week')} sx={{ cursor: 'pointer' }} />
-            <Chip label="This Month" size="small" variant="outlined" onClick={() => applyQuickRange('month')} sx={{ cursor: 'pointer' }} />
-            <Chip label="Last Month" size="small" variant="outlined" onClick={() => applyQuickRange('last_month')} sx={{ cursor: 'pointer' }} />
+          {/* Quick Date Presets & Active Employees Filter */}
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={1.5}
+            justifyContent="space-between"
+            alignItems={{ sm: 'center' }}
+            sx={{ mb: 2 }}
+          >
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              <Chip label="Today" size="small" variant="outlined" onClick={() => applyQuickRange('today')} sx={{ cursor: 'pointer' }} />
+              <Chip label="This Week" size="small" variant="outlined" onClick={() => applyQuickRange('week')} sx={{ cursor: 'pointer' }} />
+              <Chip label="This Month" size="small" variant="outlined" onClick={() => applyQuickRange('month')} sx={{ cursor: 'pointer' }} />
+              <Chip label="Last Month" size="small" variant="outlined" onClick={() => applyQuickRange('last_month')} sx={{ cursor: 'pointer' }} />
+            </Stack>
+
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  color="success"
+                  checked={filters.active_only}
+                  onChange={(e) => setFilters((prev) => ({ ...prev, active_only: e.target.checked }))}
+                />
+              }
+              label={
+                <Typography variant="body2" fontWeight={600} color={filters.active_only ? 'success.dark' : 'text.secondary'}>
+                  Active Employees Only
+                </Typography>
+              }
+              sx={{ m: 0 }}
+            />
           </Stack>
 
           <Grid container spacing={2} alignItems="center">

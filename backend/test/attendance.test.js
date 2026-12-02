@@ -133,3 +133,42 @@ test('Day-wise Grouped Attendance: Returns reconciled counts and groups', async 
     assert.ok(Array.isArray(firstDay.records), 'Day must have records array');
   }
 });
+
+test('Active-only filter excludes inactive and terminated employees from attendance summary and grouped views', async () => {
+  const compRes = await query(`SELECT id FROM companies WHERE is_active = true LIMIT 1`);
+  if (!compRes.rows.length) return;
+  const companyId = compRes.rows[0].id;
+
+  // Pick a terminated or inactive employee with attendance if one exists, or verify counts with activeOnly=true <= activeOnly=false
+  const [summaryAll, summaryActive] = await Promise.all([
+    getAttendanceSummaryService({ companyId, startDate: '2026-01-01', endDate: '2026-12-31', activeOnly: false }),
+    getAttendanceSummaryService({ companyId, startDate: '2026-01-01', endDate: '2026-12-31', activeOnly: true }),
+  ]);
+
+  assert.ok(summaryActive.present_count <= summaryAll.present_count, 'Active present_count must never exceed all present_count');
+  assert.ok(summaryActive.absent_count <= summaryAll.absent_count, 'Active absent_count must never exceed all absent_count');
+
+  const groupedActive = await getDayWiseGroupedAttendanceService({
+    companyId,
+    startDate: '2026-11-01',
+    endDate: '2026-11-30',
+    activeOnly: true,
+    limit: 31,
+  });
+
+  const inactiveRowsRes = await query(
+    `SELECT e.id
+     FROM employees e
+     LEFT JOIN users u ON e.user_id = u.id
+     WHERE e.company_id = $1
+       AND (e.deleted_at IS NOT NULL OR e.status <> 'active' OR COALESCE(u.is_active, TRUE) = FALSE)`,
+    [companyId],
+  );
+  const inactiveIds = new Set(inactiveRowsRes.rows.map((r) => Number(r.id)));
+
+  for (const day of groupedActive.dates) {
+    for (const row of day.employees || []) {
+      assert.equal(inactiveIds.has(Number(row.employee_id)), false, `Inactive/deleted employee ${row.employee_id} must be excluded when activeOnly=true`);
+    }
+  }
+});

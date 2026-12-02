@@ -14,6 +14,9 @@
 
 import { query } from '../db.js';
 
+const ACTIVE_EMPLOYEE_FILTER_SQL =
+  " AND e.deleted_at IS NULL AND e.status = 'active' AND COALESCE(u.is_active, TRUE) = TRUE";
+
 export const normalizeDateKey = (val) => {
   if (!val) return null;
   if (val instanceof Date) {
@@ -156,6 +159,7 @@ export async function getAttendanceSummaryService({
   year = null,
   employeeId = null,
   departmentId = null,
+  activeOnly = false,
 }) {
   let dateCondition = '';
   const params = [companyId];
@@ -181,6 +185,7 @@ export async function getAttendanceSummaryService({
     empFilter += ` AND e.department_id = $${params.length + 1}::int`;
     params.push(Number(departmentId));
   }
+  const activeSql = activeOnly ? ACTIVE_EMPLOYEE_FILTER_SQL : '';
 
   const sql = `
     SELECT
@@ -196,9 +201,11 @@ export async function getAttendanceSummaryService({
       COALESCE(SUM(ar.total_hours), 0)::decimal(10,2) AS total_hours
     FROM attendance_records ar
     JOIN employees e ON ar.employee_id = e.id
+    LEFT JOIN users u ON e.user_id = u.id
     WHERE ar.company_id = $1::int
       ${dateCondition}
       ${empFilter}
+      ${activeSql}
   `;
 
   const result = await query(sql, params);
@@ -217,7 +224,7 @@ export async function getAttendanceSummaryService({
 
   // Calculate count of eligible employees for the period
   let eligibleCount = 0;
-  if (date) {
+  if (date && !activeOnly) {
     const singleDate = normalizeDateKey(date);
     const eligibleRes = await query(
       `SELECT COUNT(*)::int AS count
@@ -240,16 +247,18 @@ export async function getAttendanceSummaryService({
     );
     eligibleCount = Number(eligibleRes.rows[0]?.count || 0);
   } else {
-    // Current active employees
+    // Current active employees (with optional joining_date check when single date + activeOnly)
+    const singleDate = date ? normalizeDateKey(date) : null;
     const eligibleRes = await query(
       `SELECT COUNT(*)::int AS count
        FROM employees e
+       LEFT JOIN users u ON e.user_id = u.id
        WHERE e.company_id = $1::int
-         AND e.deleted_at IS NULL
-         AND e.status = 'active'
+         ${ACTIVE_EMPLOYEE_FILTER_SQL}
+         AND ($4::date IS NULL OR e.joining_date IS NULL OR e.joining_date::date <= $4::date)
          AND ($2::int IS NULL OR e.id = $2::int)
          AND ($3::int IS NULL OR e.department_id = $3::int)`,
-      [companyId, employeeId, departmentId],
+      [companyId, employeeId, departmentId, singleDate],
     );
     eligibleCount = Number(eligibleRes.rows[0]?.count || 0);
   }
@@ -317,9 +326,11 @@ export async function getDayWiseGroupedAttendanceService({
   month = null,
   year = null,
   search = null,
+  employeeId = null,
   departmentId = null,
   designationId = null,
   status = null,
+  activeOnly = false,
   page = 1,
   limit = 15,
 }) {
@@ -344,12 +355,16 @@ export async function getDayWiseGroupedAttendanceService({
   }
 
   // Ensure automated absences are up to date for this range
-  await autoMarkAbsentService({ companyId, startDate: start, endDate: end });
+  await autoMarkAbsentService({ companyId, employeeId: employeeId ? Number(employeeId) : null, startDate: start, endDate: end });
 
   // 1. Fetch all distinct dates that have records or fall in range
   const dateParams = [companyId, start, end];
-  let filterSql = '';
+  let filterSql = activeOnly ? ACTIVE_EMPLOYEE_FILTER_SQL : '';
 
+  if (employeeId) {
+    dateParams.push(Number(employeeId));
+    filterSql += ` AND e.id = $${dateParams.length}::int`;
+  }
   if (departmentId) {
     dateParams.push(Number(departmentId));
     filterSql += ` AND e.department_id = $${dateParams.length}::int`;
@@ -376,6 +391,7 @@ export async function getDayWiseGroupedAttendanceService({
     SELECT COUNT(DISTINCT ar.work_date)::int AS total_dates
     FROM attendance_records ar
     JOIN employees e ON ar.employee_id = e.id
+    LEFT JOIN users u ON e.user_id = u.id
     WHERE ar.company_id = $1::int
       AND ar.work_date >= $2::date
       AND ar.work_date <= $3::date
@@ -390,6 +406,7 @@ export async function getDayWiseGroupedAttendanceService({
     SELECT DISTINCT ar.work_date
     FROM attendance_records ar
     JOIN employees e ON ar.employee_id = e.id
+    LEFT JOIN users u ON e.user_id = u.id
     WHERE ar.company_id = $1::int
       AND ar.work_date >= $2::date
       AND ar.work_date <= $3::date
@@ -419,48 +436,15 @@ export async function getDayWiseGroupedAttendanceService({
   }
 
   // 2. Fetch records for the selected page of dates
-  const recordsSql = `
-    SELECT
-      ar.id,
-      ar.employee_id,
-      ar.work_date,
-      ar.punch_in_time,
-      ar.punch_out_time,
-      ar.total_hours,
-      ar.late_minutes,
-      ar.early_leave_minutes,
-      ar.status,
-      ar.hl_applied,
-      ar.is_early_release,
-      ar.notes,
-      e.first_name,
-      e.last_name,
-      e.employee_code,
-      d.name AS department_name,
-      ds.title AS designation_name
-    FROM attendance_records ar
-    JOIN employees e ON ar.employee_id = e.id
-    LEFT JOIN departments d ON e.department_id = d.id
-    LEFT JOIN designations ds ON e.designation_id = ds.id
-    WHERE ar.company_id = $1::int
-      AND ar.work_date = ANY($2::date[])
-      ${filterSql}
-    ORDER BY ar.work_date DESC, e.first_name ASC, e.last_name ASC
-  `;
-
   const recordsParams = [companyId, pageDates];
-  // Re-append other filters
+  if (employeeId) recordsParams.push(Number(employeeId));
   if (departmentId) recordsParams.push(Number(departmentId));
   if (designationId) recordsParams.push(Number(designationId));
   if (status) recordsParams.push(String(status).toLowerCase());
   if (search) recordsParams.push(String(search).trim());
 
-  // Replace indices in filterSql for recordsParams
-  let paramIdx = 2;
-  const adjustedFilterSql = filterSql.replace(/\$(\d+)/g, () => {
-    paramIdx += 1;
-    return `$${paramIdx}`;
-  });
+  // Remap parameter indices consistently from dateParams (start/end at $2,$3 -> pageDates at $2)
+  const adjustedFilterSql = filterSql.replace(/\$(\d+)/g, (_m, n) => `$${Number(n) - 1}`);
 
   const finalRecordsSql = `
     SELECT
@@ -483,6 +467,7 @@ export async function getDayWiseGroupedAttendanceService({
       ds.title AS designation_name
     FROM attendance_records ar
     JOIN employees e ON ar.employee_id = e.id
+    LEFT JOIN users u ON e.user_id = u.id
     LEFT JOIN departments d ON e.department_id = d.id
     LEFT JOIN designations ds ON e.designation_id = ds.id
     WHERE ar.company_id = $1::int
@@ -560,6 +545,7 @@ export async function getDayWiseGroupedAttendanceService({
         lr.id AS leave_id,
         od.id AS od_id
       FROM employees e
+      LEFT JOIN users u ON e.user_id = u.id
       LEFT JOIN departments d ON e.department_id = d.id
       LEFT JOIN designations ds ON e.designation_id = ds.id
       LEFT JOIN employee_shifts es 
@@ -580,21 +566,24 @@ export async function getDayWiseGroupedAttendanceService({
        AND od.request_type IN ('od', 'on_duty') 
        AND od.work_date = $2::date
       WHERE e.company_id = $1::int
-        AND e.deleted_at IS NULL
-        AND e.status = 'active'
+        ${ACTIVE_EMPLOYEE_FILTER_SQL}
         AND (e.joining_date IS NULL OR e.joining_date::date <= $2::date)
         AND (e.exit_date IS NULL OR e.exit_date::date >= $2::date)
         AND NOT EXISTS (
           SELECT 1 FROM attendance_records ar 
           WHERE ar.employee_id = e.id AND ar.work_date = $2::date
         )
+        ${employeeId ? 'AND e.id = ' + Number(employeeId) : ''}
         ${departmentId ? 'AND e.department_id = ' + Number(departmentId) : ''}
         ${designationId ? 'AND e.designation_id = ' + Number(designationId) : ''}
-        ${search ? `AND (e.first_name ILIKE '%' || '${search.replace(/'/g, "''")}' || '%' OR e.last_name ILIKE '%' || '${search.replace(/'/g, "''")}' || '%' OR e.employee_code ILIKE '%' || '${search.replace(/'/g, "''")}' || '%')` : ''}
+        ${search ? `AND (e.first_name ILIKE '%' || $3 || '%' OR e.last_name ILIKE '%' || $3 || '%' OR e.employee_code ILIKE '%' || $3 || '%')` : ''}
       ORDER BY e.first_name ASC, e.last_name ASC
     `;
 
-    const missingResult = await query(missingEmpSql, [companyId, dateKey]);
+    const missingResult = await query(
+      missingEmpSql,
+      search ? [companyId, dateKey, String(search).trim()] : [companyId, dateKey],
+    );
 
     for (const mEmp of missingResult.rows) {
       let resolvedStatus = 'absent';
@@ -658,7 +647,9 @@ export async function getDayWiseGroupedAttendanceService({
     companyId,
     startDate: start,
     endDate: end,
+    employeeId,
     departmentId,
+    activeOnly,
   });
 
   const formattedGroups = Array.from(groupsMap.values()).map(g => {

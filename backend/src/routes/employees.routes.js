@@ -25,6 +25,7 @@ const sanitizeDocuments = (documents = []) =>
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/', authenticate, tenantIsolation, async (req, res) => {
   try {
+    const activeOnly = req.query.active_only === 'true' || req.query.active_only === '1';
     const result = await query(`
       SELECT 
         e.id, e.employee_code, e.first_name, e.last_name, e.phone, e.joining_date, 
@@ -36,6 +37,7 @@ router.get('/', authenticate, tenantIsolation, async (req, res) => {
       LEFT JOIN designations des ON e.designation_id = des.id
       WHERE ($1::int IS NULL OR e.company_id = $1)
         AND e.deleted_at IS NULL
+        ${activeOnly ? "AND e.status = 'active' AND u.is_active = true" : ''}
       ORDER BY e.created_at DESC
     `, [req.companyId]);
 

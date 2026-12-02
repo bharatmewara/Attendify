@@ -524,7 +524,8 @@ router.get('/today-status', authenticate, tenantIsolation, getTodayAttendanceSta
 
 // Get attendance records
 router.get('/records', authenticate, tenantIsolation, async (req, res) => {
-  const { start_date, end_date, employee_id, status } = req.query;
+  const { start_date, end_date, employee_id, status, active_only, search } = req.query;
+  const activeOnly = active_only === 'true' || active_only === '1';
 
   try {
     // Automatically mark absent for missing days in the past within this range
@@ -542,9 +543,14 @@ router.get('/records', authenticate, tenantIsolation, async (req, res) => {
       SELECT ar.*, e.first_name, e.last_name, e.employee_code
       FROM attendance_records ar
       JOIN employees e ON ar.employee_id = e.id
+      LEFT JOIN users u ON e.user_id = u.id
       WHERE ($1::int IS NULL OR ar.company_id = $1)
     `;
     const params = [req.companyId];
+
+    if (activeOnly && req.user.role !== 'employee') {
+      queryText += ` AND e.deleted_at IS NULL AND e.status = 'active' AND COALESCE(u.is_active, TRUE) = TRUE`;
+    }
 
     if (req.user.role === 'employee') {
       const empResult = await query('SELECT id FROM employees WHERE user_id = $1', [req.user.id]);
@@ -553,6 +559,15 @@ router.get('/records', authenticate, tenantIsolation, async (req, res) => {
     } else if (employee_id) {
       queryText += ` AND ar.employee_id = $${params.length + 1}`;
       params.push(employee_id);
+    }
+
+    if (search) {
+      params.push(String(search).trim());
+      queryText += ` AND (
+        e.first_name ILIKE '%' || $${params.length} || '%'
+        OR e.last_name ILIKE '%' || $${params.length} || '%'
+        OR e.employee_code ILIKE '%' || $${params.length} || '%'
+      )`;
     }
 
     if (start_date) {
@@ -603,7 +618,19 @@ router.post('/mark-absent', authenticate, authorize('company_admin', 'super_admi
 // Day-wise grouped attendance for Admin panel
 router.get('/daily-grouped', authenticate, tenantIsolation, async (req, res) => {
   try {
-    const { start_date, end_date, month, year, department_id, search, status, page, limit } = req.query;
+    const {
+      start_date,
+      end_date,
+      month,
+      year,
+      employee_id,
+      department_id,
+      search,
+      status,
+      active_only,
+      page,
+      limit,
+    } = req.query;
 
     const result = await getDayWiseGroupedAttendanceService({
       companyId: req.companyId,
@@ -611,9 +638,11 @@ router.get('/daily-grouped', authenticate, tenantIsolation, async (req, res) => 
       endDate: end_date,
       month,
       year,
+      employeeId: employee_id ? Number(employee_id) : null,
       departmentId: department_id,
       search,
       status,
+      activeOnly: active_only === 'true' || active_only === '1',
       page: page ? Number(page) : 1,
       limit: limit ? Number(limit) : 31,
     });
@@ -628,7 +657,7 @@ router.get('/daily-grouped', authenticate, tenantIsolation, async (req, res) => 
 // Get attendance summary
 router.get('/summary', authenticate, tenantIsolation, async (req, res) => {
   try {
-    const { date, start_date, end_date, month, year, department_id, employee_id } = req.query;
+    const { date, start_date, end_date, month, year, department_id, employee_id, active_only } = req.query;
 
     let targetEmpId = employee_id ? Number(employee_id) : null;
     if (req.user.role === 'employee') {
@@ -648,6 +677,7 @@ router.get('/summary', authenticate, tenantIsolation, async (req, res) => {
       year,
       departmentId: department_id,
       employeeId: targetEmpId,
+      activeOnly: active_only === 'true' || active_only === '1',
     });
 
     res.json(summary);
