@@ -31,21 +31,16 @@ const Topbar = ({ title, subtitle, companyProfile }) => {
       position="sticky"
       color="inherit"
       elevation={0}
-      sx={{ borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'rgba(255,255,255,0.88)', backdropFilter: 'blur(10px)' }}
+      sx={{ borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'rgba(255,255,255,0.92)', backdropFilter: 'blur(10px)' }}
     >
-      <Toolbar sx={{ minHeight: 68, justifyContent: 'space-between' }}>
-        <Box>
-          <Typography variant="h6" fontWeight={800} lineHeight={1.2}>
+      <Toolbar sx={{ minHeight: 72, px: { xs: 2.5, sm: 3.5, md: 4 }, justifyContent: 'space-between' }}>
+        <Box sx={{ ml: { xs: 0.5, sm: 1, md: 2 }, py: 1 }}>
+          <Typography variant="h6" fontWeight={800} sx={{ fontSize: { xs: '1.05rem', sm: '1.2rem' }, color: '#0F172A', lineHeight: 1.25, letterSpacing: '-0.01em' }}>
             {title}
           </Typography>
           {subtitle ? (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" color="text.secondary" sx={{ fontSize: '0.8125rem', mt: 0.35, fontWeight: 500 }}>
               {subtitle}
-            </Typography>
-          ) : null}
-          {companyProfile?.company_name ? (
-            <Typography variant="caption" sx={{ fontWeight: 700, color: 'primary.main' }}>
-              {companyProfile.company_name}
             </Typography>
           ) : null}
         </Box>

@@ -318,7 +318,47 @@ router.put(
         [req.companyId, JSON.stringify(config)],
       );
 
-      return res.json({ message: 'Incentive rules saved', config });
+      // Recalculate current month's incentives according to the updated rules
+      const now = new Date();
+      const currentMonth = now.getMonth() + 1;
+      const currentYear = now.getFullYear();
+
+      const currentSubmissions = await query(
+        `SELECT id, product_name, sms_quantity, rate, price, package_type
+         FROM incentive_submissions
+         WHERE company_id = $1::int
+           AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $2::int
+           AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $3::int
+           AND status NOT IN ('refunded', 'rejected')`,
+        [req.companyId, currentMonth, currentYear],
+      );
+
+      let updatedCount = 0;
+      for (const sub of currentSubmissions.rows) {
+        const newIncentive = calculateIncentiveForSale({
+          config,
+          productName: sub.product_name,
+          smsQuantity: sub.sms_quantity,
+          rate: sub.rate,
+          price: sub.price,
+          packageType: sub.package_type,
+        });
+
+        await query(
+          `UPDATE incentive_submissions
+           SET incentive_amount = $1,
+               updated_at = NOW()
+           WHERE id = $2::int`,
+          [newIncentive, sub.id],
+        );
+        updatedCount++;
+      }
+
+      return res.json({
+        message: `Incentive rules saved successfully. Recalculated ${updatedCount} incentive records for the current month.`,
+        updated_count: updatedCount,
+        config,
+      });
     } catch (error) {
       console.error('Incentive rules save failed', error);
       return res.status(500).json({ message: error.message });
@@ -1248,6 +1288,61 @@ router.delete(
     }
   },
 );
+router.put(
+  '/clients/:clientKey/credentials',
+  authenticate,
+  authorize('company_admin', 'super_admin'),
+  tenantIsolation,
+  requireCompanyContext,
+  async (req, res) => {
+    try {
+      const clientKey = String(req.params.clientKey || '').trim();
+      const { username, password } = req.body;
+      if (!clientKey) {
+        return res.status(400).json({ message: 'clientKey is required' });
+      }
+
+      const matchingSubmissions = await query(
+        `WITH keyed AS (
+          SELECT
+            id,
+            COALESCE(NULLIF(client_mobile_1, ''), NULLIF(client_email, ''), CONCAT('submission:', id::text)) AS client_key
+          FROM incentive_submissions
+          WHERE company_id = $1::int
+        )
+        SELECT id
+        FROM keyed
+        WHERE client_key = $2`,
+        [req.companyId, clientKey],
+      );
+
+      if (!matchingSubmissions.rows.length) {
+        return res.status(404).json({ message: 'Client not found' });
+      }
+
+      const submissionIds = matchingSubmissions.rows.map((row) => Number(row.id));
+
+      await query(
+        `UPDATE incentive_submissions
+         SET client_panel_username = $1,
+             client_username = $1,
+             client_panel_password = $2
+         WHERE id = ANY($3::int[]) AND company_id = $4::int`,
+        [username ? String(username).trim() : null, password ? String(password).trim() : null, submissionIds, req.companyId],
+      );
+
+      return res.json({
+        message: 'Client credentials updated successfully',
+        username,
+        password,
+      });
+    } catch (error) {
+      console.error('Update client credentials failed', error);
+      return res.status(500).json({ message: error.message });
+    }
+  },
+);
+
 router.delete(
   '/clients/:clientKey',
   authenticate,

@@ -51,7 +51,7 @@ test('AR Date Integrity & On Duty (OD) Workflow Verification', async (t) => {
     await query(`
       INSERT INTO attendance_records (
         employee_id, company_id, work_date, punch_in_time, punch_out_time, total_hours, status, source, notes, approved_by
-      ) VALUES ($1::int, $2::int, $3::date, '2026-11-13 09:30:00+05:30', '2026-11-13 18:30:00+05:30', 9.00, 'present', 'web', 'Attendance ER approved: Forgot ID card on 13th', $4::int)
+      ) VALUES ($1::int, $2::int, $3::date, '2026-11-13 09:30:00+05:30', '2026-11-13 18:30:00+05:30', 9.00, 'present', 'web', 'Attendance AR approved: Forgot ID card on 13th', $4::int)
       ON CONFLICT (employee_id, work_date)
       DO UPDATE SET
         punch_in_time = EXCLUDED.punch_in_time,

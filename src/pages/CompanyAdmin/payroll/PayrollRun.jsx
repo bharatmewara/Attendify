@@ -18,15 +18,29 @@ import PayrollPreviewDialog from './PayrollPreviewDialog';
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const currency = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
 
-const STATUS_STEPS = ['draft', 'processing', 'approved', 'paid'];
-const STATUS_LABELS = { draft: 'Draft', processing: 'Processing', approved: 'Approved', paid: 'Paid', cancelled: 'Cancelled' };
+const STATUS_STEPS = ['draft', 'calculated', 'pending_review', 'approved', 'published', 'paid'];
+const STATUS_LABELS = {
+  draft: 'Draft',
+  processing: 'Processing',
+  calculated: 'Calculated',
+  pending_review: 'Pending Review',
+  approved: 'Approved',
+  published: 'Published',
+  paid: 'Paid',
+  reversed: 'Reversed',
+  cancelled: 'Cancelled',
+};
 
 const STATUS_CFG = {
-  draft:      { color: '#6B7280', bg: '#F3F4F6' },
-  processing: { color: '#2563EB', bg: '#EFF6FF' },
-  approved:   { color: '#059669', bg: '#ECFDF5' },
-  paid:       { color: '#0D9488', bg: '#F0FDFA' },
-  cancelled:  { color: '#DC2626', bg: '#FEF2F2' },
+  draft:          { color: '#6B7280', bg: '#F3F4F6' },
+  processing:     { color: '#2563EB', bg: '#EFF6FF' },
+  calculated:     { color: '#2563EB', bg: '#EFF6FF' },
+  pending_review: { color: '#D97706', bg: '#FEF3C7' },
+  approved:       { color: '#059669', bg: '#ECFDF5' },
+  published:      { color: '#7C3AED', bg: '#F5F3FF' },
+  paid:           { color: '#0D9488', bg: '#F0FDFA' },
+  reversed:       { color: '#EA580C', bg: '#FFF7ED' },
+  cancelled:      { color: '#DC2626', bg: '#FEF2F2' },
 };
 
 function StatusBadge({ status }) {
@@ -117,12 +131,33 @@ export default function PayrollRun() {
     }
   };
 
+  const handleSubmitReview = async () => {
+    try {
+      await apiRequest(`/payroll/cycles/${id}/submit-review`, { method: 'POST' });
+      setSnack({ open: true, msg: 'Payroll submitted for review!', sev: 'success' });
+      loadCycle();
+    } catch (e) {
+      setSnack({ open: true, msg: e.message, sev: 'error' });
+    }
+  };
+
+  const handlePublish = async () => {
+    try {
+      await apiRequest(`/payroll/cycles/${id}/publish`, { method: 'POST' });
+      setSnack({ open: true, msg: 'Payslips published to employees!', sev: 'success' });
+      loadCycle();
+    } catch (e) {
+      setSnack({ open: true, msg: e.message, sev: 'error' });
+    }
+  };
+
   const handleRevert = async () => {
-    if (!window.confirm('Revert this payroll back to draft? This will unfreeze all records and allow recalculation.')) return;
+    const reason = window.prompt('Enter mandatory reason for reversing this finalized payroll cycle:');
+    if (!reason || !reason.trim()) return;
     setReverting(true);
     try {
-      await apiRequest(`/payroll/cycles/${id}/revert`, { method: 'POST' });
-      setSnack({ open: true, msg: 'Payroll reverted successfully!', sev: 'success' });
+      await apiRequest(`/payroll/cycles/${id}/revert`, { method: 'POST', body: { reason } });
+      setSnack({ open: true, msg: 'Payroll reversed and unfrozen. Loan/advance balances restored.', sev: 'success' });
       loadCycle();
     } catch (e) {
       setSnack({ open: true, msg: e.message, sev: 'error' });
@@ -173,7 +208,7 @@ export default function PayrollRun() {
     </Box>
   );
 
-  const frozen = cycle.status === 'approved' || cycle.status === 'paid' || cycle.status === 'cancelled';
+  const frozen = ['approved', 'published', 'paid', 'cancelled'].includes(cycle.status);
   const periodLabel = `${MONTH_NAMES[cycle.cycle_month - 1]} ${cycle.cycle_year}`;
 
   return (
@@ -227,17 +262,35 @@ export default function PayrollRun() {
                 >
                   {running ? 'Running…' : items.length > 0 ? 'Re-run Payroll' : 'Run Payroll'}
                 </Button>
-                {cycle.status === 'draft' && items.length > 0 && (
+                {['draft', 'calculated'].includes(cycle.status) && items.length > 0 && (
+                  <Button
+                    variant="outlined"
+                    onClick={handleSubmitReview}
+                    sx={{ color: '#FBBF24', borderColor: '#FBBF24', borderRadius: 2, fontWeight: 700 }}
+                  >
+                    Submit for Review
+                  </Button>
+                )}
+                {['draft', 'calculated', 'pending_review', 'reversed'].includes(cycle.status) && items.length > 0 && (
                   <Button
                     variant="contained"
                     startIcon={approving ? <CircularProgress size={16} color="inherit" /> : <CheckCircle />}
                     onClick={handleApprove} disabled={approving}
                     sx={{ bgcolor: '#059669', '&:hover': { bgcolor: '#047857' }, borderRadius: 2, fontWeight: 700 }}
                   >
-                    {approving ? 'Approving…' : 'Approve Payroll'}
+                    {approving ? 'Approving…' : 'Approve & Lock'}
                   </Button>
                 )}
                 {cycle.status === 'approved' && (
+                  <Button
+                    variant="outlined"
+                    onClick={handlePublish}
+                    sx={{ color: '#C4B5FD', borderColor: '#C4B5FD', borderRadius: 2, fontWeight: 700 }}
+                  >
+                    Publish Payslips
+                  </Button>
+                )}
+                {['approved', 'published'].includes(cycle.status) && (
                   <Button
                     variant="contained"
                     startIcon={paying ? <CircularProgress size={16} color="inherit" /> : <MonetizationOn />}
@@ -247,13 +300,13 @@ export default function PayrollRun() {
                     {paying ? 'Processing…' : 'Mark as Paid'}
                   </Button>
                 )}
-                {cycle.status === 'paid' && (
+                {['approved', 'published', 'paid'].includes(cycle.status) && (
                   <Button
                     variant="outlined"
                     onClick={handleRevert} disabled={reverting}
                     sx={{ color: '#EF4444', borderColor: '#EF4444', '&:hover': { bgcolor: 'rgba(239, 68, 68, 0.1)' }, borderRadius: 2, fontWeight: 700 }}
                   >
-                    {reverting ? 'Reverting…' : 'Revert to Draft'}
+                    {reverting ? 'Reversing…' : 'Reverse Payroll'}
                   </Button>
                 )}
                 <Tooltip title="Refresh data">

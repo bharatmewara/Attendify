@@ -338,12 +338,25 @@ export default function PayrollPreviewDialog({ open, itemId, frozen, onClose, on
                     ) : deductions.map((comp, idx) => (
                       <TableRow key={idx} sx={{ '&:hover': { bgcolor: '#FEF2F2' } }}>
                         <TableCell>
-                          <Typography variant="body2" fontWeight={500}>{comp.component_name}</Typography>
-                          <Typography variant="caption" color="text.secondary">{comp.component_code} · {comp.calculation_type}</Typography>
+                          <Typography variant="body2" fontWeight={600}>{comp.component_name}</Typography>
+                          <Typography variant="caption" color="text.secondary" display="block">
+                            {comp.component_code} · {comp.category || comp.calculation_type}
+                            {comp.units_or_occurrences ? ` · ${comp.units_or_occurrences} unit(s)` : ''}
+                          </Typography>
+                          {comp.formula && (
+                            <Typography variant="caption" sx={{ color: '#0369A1', fontWeight: 500, display: 'block' }}>
+                              Formula: {comp.formula}
+                            </Typography>
+                          )}
+                          {comp.explanation && comp.explanation !== comp.formula && (
+                            <Typography variant="caption" color="text.secondary" display="block">
+                              {comp.explanation}
+                            </Typography>
+                          )}
                         </TableCell>
                         <TableCell>
                           <Chip
-                            label="Deduction"
+                            label={comp.category ? String(comp.category).toUpperCase() : 'Deduction'}
                             size="small"
                             sx={{ bgcolor: '#FEE2E2', color: '#991B1B', fontWeight: 600, height: 20, fontSize: '0.65rem' }}
                           />
@@ -361,6 +374,34 @@ export default function PayrollPreviewDialog({ open, itemId, frozen, onClose, on
                 </Table>
               </TableContainer>
             </Box>
+
+            {/* ── Employer Contributions & Attendance Reconciliation ── */}
+            {(data?.employer_contributions_snapshot?.length > 0 || data?.reconciliation_snapshot) && (
+              <Box sx={{ mt: 2, mx: 2, p: 2, borderRadius: 2, bgcolor: '#fff', border: '1px solid #E2E8F0' }}>
+                {data?.reconciliation_snapshot && Object.keys(data.reconciliation_snapshot).length > 0 && (
+                  <Box sx={{ mb: data?.employer_contributions_snapshot?.length > 0 ? 1.5 : 0 }}>
+                    <Typography variant="caption" fontWeight={700} color="text.secondary" display="block" sx={{ mb: 0.5 }}>
+                      ATTENDANCE & DEDUCTION RECONCILIATION
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      Present: <strong>{data.reconciliation_snapshot.present_days}</strong> · Half Days: <strong>{data.reconciliation_snapshot.half_days}</strong> · Confirmed Absent: <strong>{data.reconciliation_snapshot.confirmed_absent_days}</strong> · LWP Days: <strong>{data.reconciliation_snapshot.lwp_days}</strong> · On Duty: <strong>{data.reconciliation_snapshot.on_duty_days || 0}</strong> · Overtime: <strong>{data.reconciliation_snapshot.overtime_hours || 0}h</strong>
+                    </Typography>
+                  </Box>
+                )}
+                {data?.employer_contributions_snapshot?.length > 0 && (
+                  <Box sx={{ pt: 1, borderTop: '1px dashed #CBD5E1' }}>
+                    <Typography variant="caption" fontWeight={700} color="text.secondary" display="block">
+                      Employer Statutory Contributions (Displayed separately — NOT deducted from employee Net Salary):
+                    </Typography>
+                    {data.employer_contributions_snapshot.map((ec, i) => (
+                      <Typography key={i} variant="caption" display="block">
+                        • {ec.deduction_name}: <strong>{fmt(ec.calculated_amount)}</strong> ({ec.formula_text})
+                      </Typography>
+                    ))}
+                  </Box>
+                )}
+              </Box>
+            )}
 
             {/* ── Manual Adjustments ── */}
             {(data?.adjustments?.length > 0) && (

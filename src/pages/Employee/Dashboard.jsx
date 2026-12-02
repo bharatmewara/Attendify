@@ -373,50 +373,38 @@ export default function EmployeeDashboard() {
               )}
 
               <Grid container spacing={2} alignItems="stretch">
-                <Grid item xs={12} sm={6} md={2}>
-                  <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Sales Contribution</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'primary.main' }}>₹{perfSales.toLocaleString()}</Typography>
-                    <Typography variant="caption" color="text.secondary">{perfClients} client{perfClients !== 1 ? 's' : ''}</Typography>
-                  </Paper>
-                </Grid>
-                <Grid item xs={12} sm={6} md={2}>
-                  <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Monthly Target</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>{perfTarget ? `₹${perfTarget.toLocaleString()}` : 'Not set'}</Typography>
-                    <Typography variant="caption" color={perfLeft && perfLeft > 0 ? 'warning.main' : 'success.main'}>
-                      {perfLeft !== null ? (perfLeft > 0 ? `Left: ₹${perfLeft.toLocaleString()}` : 'Target Achieved!') : ' '}
+                <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+                  <Paper variant="outlined" sx={{ ...summaryCardSx, borderLeft: '4px solid #6366F1' }}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={600} textTransform="uppercase">Monthly Target</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'primary.main', my: 0.25 }}>
+                      {perfTarget ? `₹${perfTarget.toLocaleString()}` : 'Not set'}
+                    </Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 600, color: perfLeft && perfLeft > 0 ? 'warning.main' : 'success.main' }}>
+                      {perfLeft !== null ? (perfLeft > 0 ? `Remaining: ₹${perfLeft.toLocaleString()}` : 'Target Achieved! 🎉') : (perfClients ? `${perfClients} clients logged` : 'No target set')}
                     </Typography>
                   </Paper>
                 </Grid>
-                <Grid item xs={12} sm={6} md={2}>
-                  <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Earned Incentives</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'success.main' }}>₹{incEarned.toFixed(2)}</Typography>
-                    <Typography variant="caption" color="text.secondary">Approved + Paid</Typography>
+                <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+                  <Paper variant="outlined" sx={{ ...summaryCardSx, borderLeft: '4px solid #10B981' }}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={600} textTransform="uppercase">Earned Incentives</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'success.main', my: 0.25 }}>₹{incEarned.toFixed(2)}</Typography>
+                    <Typography variant="caption" color="text.secondary">Approved + Disbursed</Typography>
                   </Paper>
                 </Grid>
-                <Grid item xs={12} sm={6} md={2}>
-                  <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Pending Review</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'warning.main' }}>₹{incPending.toFixed(2)}</Typography>
+                <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+                  <Paper variant="outlined" sx={{ ...summaryCardSx, borderLeft: '4px solid #F59E0B' }}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={600} textTransform="uppercase">Pending Review</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'warning.main', my: 0.25 }}>₹{incPending.toFixed(2)}</Typography>
                     <Typography variant="caption" color="text.secondary">
-                      {pendingThisMonth.length ? `${pendingThisMonth.length} pending` : 'All reviewed'}
+                      {pendingThisMonth.length ? `${pendingThisMonth.length} pending review` : 'All reviewed'}
                     </Typography>
                   </Paper>
                 </Grid>
-                <Grid item xs={12} sm={6} md={2}>
-                  <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Paid Incentives</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'info.main' }}>₹{incPaid.toFixed(2)}</Typography>
+                <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+                  <Paper variant="outlined" sx={{ ...summaryCardSx, borderLeft: '4px solid #0EA5E9' }}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={600} textTransform="uppercase">Paid Incentives</Typography>
+                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15, color: 'info.main', my: 0.25 }}>₹{incPaid.toFixed(2)}</Typography>
                     <Typography variant="caption" color="text.secondary">Processed in salary</Typography>
-                  </Paper>
-                </Grid>
-                <Grid item xs={12} sm={6} md={2}>
-                  <Paper variant="outlined" sx={summaryCardSx}>
-                    <Typography variant="caption" color="text.secondary">Estimated (Potential)</Typography>
-                    <Typography variant="h6" fontWeight={800} sx={{ lineHeight: 1.15 }}>₹{incEstimated.toFixed(2)}</Typography>
-                    <Typography variant="caption" color="text.secondary">All submissions</Typography>
                   </Paper>
                 </Grid>
               </Grid>

@@ -53,6 +53,7 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
   const [ruleDialogOpen, setRuleDialogOpen] = useState(false);
   const [ruleForm, setRuleForm] = useState({
     mode: 'set',
+    package_type: 'all',
     min_qty: null,
     max_qty: null,
     min_rate: null,
@@ -163,11 +164,12 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
   const openRuleDialog = (ruleIndex = null) => {
     if (ruleIndex !== null && selectedProduct) {
       const rule = selectedProduct.rules[ruleIndex];
-      setRuleForm({ ...rule });
+      setRuleForm({ ...rule, package_type: rule.package_type || 'all' });
       setEditingRuleIndex(ruleIndex);
     } else {
       setRuleForm({
         mode: 'set',
+        package_type: 'all',
         min_qty: null,
         max_qty: null,
         min_rate: null,
@@ -401,6 +403,7 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
                       <TableHead>
                         <TableRow sx={{ backgroundColor: '#f5f5f5' }}>
                           <TableCell>Mode</TableCell>
+                          <TableCell>Type</TableCell>
                           <TableCell>Qty Range</TableCell>
                           <TableCell>Rate Range</TableCell>
                           <TableCell>Price Range</TableCell>
@@ -413,6 +416,7 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
                         {(selectedProduct.rules || []).map((rule, index) => (
                           <TableRow key={index}>
                             <TableCell sx={{ fontWeight: 600 }}>{rule.mode || 'set'}</TableCell>
+                            <TableCell><Chip size="small" label={rule.package_type === 'new' ? 'New' : rule.package_type === 'renew' ? 'Renew' : 'All'} color={rule.package_type === 'new' ? 'primary' : rule.package_type === 'renew' ? 'secondary' : 'default'} variant={rule.package_type && rule.package_type !== 'all' ? 'filled' : 'outlined'} /></TableCell>
                             <TableCell fontSize="small" title="Inclusive range: quantity ≥ min_qty AND ≤ max_qty">
                               {formatRangeLabel(rule.min_qty, rule.max_qty, true)}
                             </TableCell>
@@ -503,6 +507,19 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
             >
               <MenuItem value="set">Set (Replace)</MenuItem>
               <MenuItem value="add">Add (Cumulative)</MenuItem>
+            </TextField>
+
+            <TextField
+              select
+              label="Applies to Sale Type"
+              value={ruleForm.package_type || 'all'}
+              onChange={(e) => handleRuleFormChange('package_type', e.target.value)}
+              fullWidth
+              helperText="Choose whether this rule applies to New sales, Renewals, or All sales"
+            >
+              <MenuItem value="all">All (New & Renew)</MenuItem>
+              <MenuItem value="new">New Sale</MenuItem>
+              <MenuItem value="renew">Renew</MenuItem>
             </TextField>
 
             <Typography variant="subtitle2" sx={{ mt: 2, fontWeight: 600 }}>

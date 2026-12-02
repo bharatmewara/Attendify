@@ -46,6 +46,12 @@ const typeInitial = {
   days_per_year: 12,
   carry_forward: false,
   max_carry_forward_days: 0,
+  max_accumulation: '',
+  accrual_frequency: 'yearly',
+  encashment_enabled: false,
+  allow_advance_leave: false,
+  allow_backdated_leave: true,
+  sandwich_policy_enabled: false,
   is_paid: true,
   requires_document: false,
 };
@@ -199,6 +205,12 @@ export default function LeaveManagement() {
       days_per_year: Number(type.days_per_year || 0),
       carry_forward: Boolean(type.carry_forward),
       max_carry_forward_days: Number(type.max_carry_forward_days || 0),
+      max_accumulation: type.max_accumulation ?? '',
+      accrual_frequency: type.accrual_frequency || 'yearly',
+      encashment_enabled: Boolean(type.encashment_enabled),
+      allow_advance_leave: Boolean(type.allow_advance_leave),
+      allow_backdated_leave: type.allow_backdated_leave !== false,
+      sandwich_policy_enabled: Boolean(type.sandwich_policy_enabled),
       is_paid: Boolean(type.is_paid),
       requires_document: Boolean(type.requires_document),
     });
@@ -288,6 +300,15 @@ export default function LeaveManagement() {
               <Box sx={{ display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, gap: 1.25 }}>
                 {!isEmployee ? (
                   <>
+                    <Button variant="outlined" onClick={async () => {
+                      try {
+                        const r = await apiRequest('/leave/types/seed-standard', { method: 'POST' });
+                        setMessage({ type: 'success', text: r.message || 'Standard leave types seeded.' });
+                        loadData();
+                      } catch (e) { setMessage({ type: 'error', text: e.message }); }
+                    }} sx={{ color: '#fff', borderColor: 'rgba(255,255,255,0.4)', '&:hover': { borderColor: '#fff', bgcolor: 'rgba(255,255,255,0.1)' } }}>
+                      Seed Standard Types
+                    </Button>
                     <Button variant="outlined" onClick={() => setOpenAssignDialog(true)} sx={{ color: '#fff', borderColor: 'rgba(255,255,255,0.4)', '&:hover': { borderColor: '#fff', bgcolor: 'rgba(255,255,255,0.1)' } }}>
                       Assign Balance
                     </Button>
@@ -645,22 +666,73 @@ export default function LeaveManagement() {
       <Dialog open={openTypeDialog} onClose={() => setOpenTypeDialog(false)} maxWidth="sm" fullWidth>
         <DialogTitle>{editingType ? 'Edit Leave Policy' : 'Create Leave Policy'}</DialogTitle>
         <DialogContent>
-          <TextField fullWidth label="Policy Name" value={typeForm.name} onChange={(e) => setTypeForm({ ...typeForm, name: e.target.value })} margin="normal" />
-          <TextField fullWidth label="Code" value={typeForm.code} onChange={(e) => setTypeForm({ ...typeForm, code: e.target.value.toUpperCase() })} margin="normal" />
-          <TextField fullWidth label="Days Per Year" type="number" value={typeForm.days_per_year} onChange={(e) => setTypeForm({ ...typeForm, days_per_year: Number(e.target.value) })} margin="normal" />
-          <TextField fullWidth select label="Carry Forward" value={String(typeForm.carry_forward)} onChange={(e) => setTypeForm({ ...typeForm, carry_forward: e.target.value === 'true' })} margin="normal">
-            <MenuItem value="true">Yes</MenuItem>
-            <MenuItem value="false">No</MenuItem>
-          </TextField>
-          <TextField fullWidth label="Max Carry Forward Days" type="number" value={typeForm.max_carry_forward_days} onChange={(e) => setTypeForm({ ...typeForm, max_carry_forward_days: Number(e.target.value) })} margin="normal" />
-          <TextField fullWidth select label="Paid Leave" value={String(typeForm.is_paid)} onChange={(e) => setTypeForm({ ...typeForm, is_paid: e.target.value === 'true' })} margin="normal">
-            <MenuItem value="true">Paid</MenuItem>
-            <MenuItem value="false">Unpaid</MenuItem>
-          </TextField>
-          <TextField fullWidth select label="Requires Document" value={String(typeForm.requires_document)} onChange={(e) => setTypeForm({ ...typeForm, requires_document: e.target.value === 'true' })} margin="normal">
-            <MenuItem value="false">No</MenuItem>
-            <MenuItem value="true">Yes</MenuItem>
-          </TextField>
+          <Grid container spacing={2} sx={{ mt: 0.5 }}>
+            <Grid size={{ xs: 12, sm: 8 }}>
+              <TextField fullWidth size="small" label="Policy Name" value={typeForm.name} onChange={(e) => setTypeForm({ ...typeForm, name: e.target.value })} />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField fullWidth size="small" label="Code" value={typeForm.code} onChange={(e) => setTypeForm({ ...typeForm, code: e.target.value.toUpperCase() })} />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth size="small" label="Days Per Year" type="number" value={typeForm.days_per_year} onChange={(e) => setTypeForm({ ...typeForm, days_per_year: Number(e.target.value) })} />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth size="small" select label="Accrual Frequency" value={typeForm.accrual_frequency} onChange={(e) => setTypeForm({ ...typeForm, accrual_frequency: e.target.value })}>
+                <MenuItem value="yearly">Yearly</MenuItem>
+                <MenuItem value="monthly">Monthly</MenuItem>
+                <MenuItem value="quarterly">Quarterly</MenuItem>
+                <MenuItem value="none">None / Event-Based</MenuItem>
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth size="small" select label="Paid vs LWP" value={String(typeForm.is_paid)} onChange={(e) => setTypeForm({ ...typeForm, is_paid: e.target.value === 'true' })}>
+                <MenuItem value="true">Paid Leave</MenuItem>
+                <MenuItem value="false">Unpaid (LWP — Salary Deducted)</MenuItem>
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth size="small" select label="Sandwich Policy" value={String(typeForm.sandwich_policy_enabled)} onChange={(e) => setTypeForm({ ...typeForm, sandwich_policy_enabled: e.target.value === 'true' })}>
+                <MenuItem value="false">Disabled</MenuItem>
+                <MenuItem value="true">Enabled (Count intervening off-days)</MenuItem>
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField fullWidth size="small" select label="Carry Forward" value={String(typeForm.carry_forward)} onChange={(e) => setTypeForm({ ...typeForm, carry_forward: e.target.value === 'true' })}>
+                <MenuItem value="true">Yes</MenuItem>
+                <MenuItem value="false">No</MenuItem>
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField fullWidth size="small" label="Max Carry Forward" type="number" value={typeForm.max_carry_forward_days} onChange={(e) => setTypeForm({ ...typeForm, max_carry_forward_days: Number(e.target.value) })} />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField fullWidth size="small" label="Max Accumulation" type="number" value={typeForm.max_accumulation} onChange={(e) => setTypeForm({ ...typeForm, max_accumulation: e.target.value })} />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField fullWidth size="small" select label="Leave Encashment" value={String(typeForm.encashment_enabled)} onChange={(e) => setTypeForm({ ...typeForm, encashment_enabled: e.target.value === 'true' })}>
+                <MenuItem value="false">No</MenuItem>
+                <MenuItem value="true">Yes</MenuItem>
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField fullWidth size="small" select label="Advance Leave" value={String(typeForm.allow_advance_leave)} onChange={(e) => setTypeForm({ ...typeForm, allow_advance_leave: e.target.value === 'true' })}>
+                <MenuItem value="false">No</MenuItem>
+                <MenuItem value="true">Allowed</MenuItem>
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField fullWidth size="small" select label="Backdated Leave" value={String(typeForm.allow_backdated_leave)} onChange={(e) => setTypeForm({ ...typeForm, allow_backdated_leave: e.target.value === 'true' })}>
+                <MenuItem value="true">Allowed</MenuItem>
+                <MenuItem value="false">Blocked</MenuItem>
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12 }}>
+              <TextField fullWidth size="small" select label="Requires Supporting Document" value={String(typeForm.requires_document)} onChange={(e) => setTypeForm({ ...typeForm, requires_document: e.target.value === 'true' })}>
+                <MenuItem value="false">No</MenuItem>
+                <MenuItem value="true">Yes</MenuItem>
+              </TextField>
+            </Grid>
+          </Grid>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setOpenTypeDialog(false)}>Cancel</Button>

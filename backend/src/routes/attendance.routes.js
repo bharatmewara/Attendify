@@ -1,11 +1,17 @@
 import express from 'express';
 import { query } from '../db.js';
-import { authenticate, authorize, tenantIsolation } from '../middleware/auth.middleware.js';
+import { authenticate, authorize, requireCompanyContext, tenantIsolation } from '../middleware/auth.middleware.js';
 import { logAudit } from '../utils/audit.js';
 import { enforceOfficePunchIpForEmployee, isCompanyIpAllowedByPolicy } from '../middleware/networkPolicy.js';
 import { getClientIp } from '../utils/network.js';
 import { autoMarkAbsent } from '../utils/attendanceHelper.js';
 import { sendEmail } from '../utils/email.js';
+import {
+  calculateNetWorkingHours as getNetHours,
+  resolveAttendanceStatusFromShift,
+  evaluateEarlyLeavePolicy,
+  evaluateOvertimeFromHours,
+} from '../utils/shiftAttendancePolicy.js';
 import {
   getAttendanceSummaryService,
   getDayWiseGroupedAttendanceService,
@@ -120,16 +126,18 @@ const getShiftForWorkDate = async (employeeId, workDate, companyId = null) => {
   return fallback.rows[0] || null;
 };
 
-const resolveAttendanceStatusFromShift = (shift, totalHours) => {
-  if (!shift || totalHours === null || totalHours === undefined || totalHours === '') {
-    return 'present';
+const isDateEarlyRelease = async (companyId, workDate) => {
+  try {
+    const res = await query(
+      `SELECT id, release_date, reason FROM company_early_releases
+       WHERE company_id = $1::int AND release_date = $2::date
+       LIMIT 1`,
+      [companyId, workDate],
+    );
+    return res.rows[0] || null;
+  } catch (err) {
+    return null;
   }
-
-  const hours = Number(totalHours);
-  if (!Number.isFinite(hours)) return 'present';
-  if (hours < Number(shift.min_hours_half_day || 4)) return 'absent';
-  if (hours < Number(shift.min_hours_full_day || 8)) return 'half_day';
-  return 'present';
 };
 
 const syncApprovedRegularizations = async (companyId, employeeId, startDate, endDate) => {
@@ -156,12 +164,16 @@ const syncApprovedRegularizations = async (companyId, employeeId, startDate, end
   for (const regularization of requestsResult.rows) {
     const normalizedWorkDate = normalizeWorkDate(regularization.work_date);
     const punchInAt = regularization.punch_in_time ? combineDateTime(normalizedWorkDate, regularization.punch_in_time) : null;
-    const punchOutAt = regularization.punch_out_time ? combineDateTime(normalizedWorkDate, regularization.punch_out_time) : null;
-    const totalHours = (punchInAt && punchOutAt) ? ((punchOutAt - punchInAt) / (1000 * 60 * 60)).toFixed(2) : null;
+    let punchOutAt = regularization.punch_out_time ? combineDateTime(normalizedWorkDate, regularization.punch_out_time) : null;
+    if (punchInAt && punchOutAt && punchOutAt <= punchInAt) {
+      punchOutAt = new Date(punchOutAt.getTime() + 24 * 60 * 60 * 1000);
+    }
     const shift = await getShiftForWorkDate(regularization.employee_id, normalizedWorkDate, regularization.company_id);
+    const totalHours = getNetHours(punchInAt, punchOutAt, shift);
+    const earlyReleaseEntry = await isDateEarlyRelease(regularization.company_id, normalizedWorkDate);
 
-    let resolvedStatus = resolveAttendanceStatusFromShift(shift, totalHours);
-    let erNote = `Attendance ER approved: ${regularization.reason}`;
+    let resolvedStatus = resolveAttendanceStatusFromShift(shift, totalHours, Boolean(earlyReleaseEntry));
+    let erNote = `Attendance AR approved: ${regularization.reason}`;
 
     if (regularization.request_type === 'on_duty') {
       resolvedStatus = regularization.is_half_day ? 'half_day' : 'on_duty';
@@ -267,12 +279,14 @@ router.post('/punch-in', authenticate, tenantIsolation, enforceOfficePunchIpForE
     let status = 'present';
     let hlApplied = false;
 
-    if (shift) {
+    if (shift && String(shift.shift_type || 'fixed') !== 'flexible') {
       const [hours, minutes] = shift.start_time.split(':');
       const shiftStart = new Date();
       shiftStart.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
-      const graceMinutes = Number(shift.grace_period_minutes || 0);
-      const graceTime = new Date(shiftStart.getTime() + graceMinutes * 60000);
+      const latePolicyCfg = shift.late_rule_config && shift.late_rule_config.grace_minutes !== undefined
+        ? Number(shift.late_rule_config.grace_minutes)
+        : Number(shift.grace_period_minutes || 0);
+      const graceTime = new Date(shiftStart.getTime() + latePolicyCfg * 60000);
 
       // Check-in within grace: present, 0 late minutes
       if (punchInTime <= graceTime) {
@@ -370,45 +384,79 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
 
     const punchOutTime = new Date();
     const punchInTime = new Date(existing.rows[0].punch_in_time);
-    const totalHours = ((punchOutTime - punchInTime) / (1000 * 60 * 60)).toFixed(2);
-
-    // Check early leave
-    let earlyLeaveMinutes = 0;
     const shift = await getShiftForWorkDate(employeeId, today, req.companyId);
-    if (shift) {
-      const [hours, minutes] = shift.end_time.split(':');
-      const shiftEnd = new Date();
-      shiftEnd.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
+    const totalHours = getNetHours(punchInTime, punchOutTime, shift);
+
+    // Check early leave (supports overnight shift end time)
+    let earlyLeaveMinutes = 0;
+    if (shift && String(shift.shift_type || 'fixed') !== 'flexible') {
+      const [sh, sm] = shift.start_time.split(':');
+      const [eh, em] = shift.end_time.split(':');
+      const shiftStart = new Date(punchInTime);
+      shiftStart.setHours(parseInt(sh, 10), parseInt(sm, 10), 0, 0);
+      const shiftEnd = new Date(punchInTime);
+      shiftEnd.setHours(parseInt(eh, 10), parseInt(em, 10), 0, 0);
+      if (shiftEnd <= shiftStart) {
+        shiftEnd.setDate(shiftEnd.getDate() + 1);
+      }
 
       if (punchOutTime < shiftEnd) {
         earlyLeaveMinutes = Math.floor((shiftEnd - punchOutTime) / 60000);
       }
     }
 
-    // Determine status based on hours rules
-    let finalStatus = resolveAttendanceStatusFromShift(shift, totalHours);
+    // Check if admin declared today as early release OR if existing record has is_early_release
+    const earlyReleaseEntry = await isDateEarlyRelease(req.companyId, today);
+    const isEarlyRelease = Boolean(earlyReleaseEntry || existing.rows[0].is_early_release);
 
-    // INVARIANT: Punch-out must NEVER silently revert an applied HL/Half-Day back to Present
+    // Determine status based on hours rules (waives half-day if early release approved)
+    let finalStatus = resolveAttendanceStatusFromShift(shift, totalHours, isEarlyRelease);
+
+    // Evaluate early leaving policy (early exit mark / half day)
+    const earlyEval = evaluateEarlyLeavePolicy({
+      earlyLeaveMinutes,
+      isEarlyRelease,
+      shift,
+    });
+    const isEarlyExit = Boolean(earlyEval.earlyExitMark);
+    if (!isEarlyRelease && earlyEval.triggerHalfDay && finalStatus === 'present') {
+      finalStatus = 'half_day';
+    }
+
+    // Compute overtime minutes from shift threshold
+    const overtimeMinutes = evaluateOvertimeFromHours({
+      totalHours,
+      shift,
+      overtimeApproved: Boolean(existing.rows[0].overtime_approved),
+    });
+
+    // INVARIANT: Punch-out must NEVER silently revert an applied HL/Half-Day back to Present, UNLESS it's an approved early release!
     let hlApplied = Boolean(existing.rows[0].hl_applied);
-    if (existing.rows[0].status === 'half_day' || hlApplied) {
+    if (!isEarlyRelease && (existing.rows[0].status === 'half_day' || hlApplied)) {
       if (finalStatus !== 'absent') {
         finalStatus = 'half_day';
       }
       hlApplied = true;
+    } else if (isEarlyRelease) {
+      finalStatus = 'present';
+      hlApplied = false;
     }
 
     const result = await query(
-      `UPDATE attendance_records 
+      `UPDATE attendance_records
        SET punch_out_time = $1::timestamptz,
            total_hours = $2::decimal,
            early_leave_minutes = $3::int,
-           punch_out_location = $4::text,
-           status = $5,
-           hl_applied = $6::boolean,
+           is_early_exit = $4::boolean,
+           overtime_minutes = $5::int,
+           punch_out_location = $6::text,
+           status = $7,
+           hl_applied = $8::boolean,
+           is_early_release = $9::boolean,
            updated_at = NOW()
-       WHERE employee_id = $7::int AND work_date = $8::date
+       WHERE employee_id = $10::int AND work_date = $11::date
        RETURNING *`,
-      [punchOutTime, totalHours, earlyLeaveMinutes, location, finalStatus, hlApplied, employeeId, today]
+      [punchOutTime, totalHours, earlyLeaveMinutes, isEarlyExit, overtimeMinutes, location, finalStatus, hlApplied, isEarlyRelease, employeeId, today]
     );
 
     await logAudit({
@@ -539,7 +587,12 @@ router.post('/mark-absent', authenticate, authorize('company_admin', 'super_admi
     if (!req.companyId) {
       return res.status(400).json({ message: 'company_id is required for mark-absent' });
     }
-    const count = await autoMarkAbsentService(req.companyId, employee_id || null, work_date, work_date);
+    const count = await autoMarkAbsentService({
+      companyId: req.companyId,
+      employeeId: employee_id || null,
+      startDate: work_date,
+      endDate: work_date,
+    });
 
     res.json({ message: 'Absent marked successfully', count });
   } catch (error) {
@@ -792,12 +845,17 @@ router.put('/regularization-requests/:id', authenticate, authorize('company_admi
 
     if (status === 'approved') {
       const punchInAt = regularization.punch_in_time ? combineDateTime(normalizedWorkDate, regularization.punch_in_time) : null;
-      const punchOutAt = regularization.punch_out_time ? combineDateTime(normalizedWorkDate, regularization.punch_out_time) : null;
-      const totalHours = (punchInAt && punchOutAt) ? ((punchOutAt - punchInAt) / (1000 * 60 * 60)).toFixed(2) : null;
+      let punchOutAt = regularization.punch_out_time ? combineDateTime(normalizedWorkDate, regularization.punch_out_time) : null;
+      if (punchInAt && punchOutAt && punchOutAt <= punchInAt) {
+        punchOutAt = new Date(punchOutAt.getTime() + 24 * 60 * 60 * 1000);
+      }
       const shift = await getShiftForWorkDate(regularization.employee_id, normalizedWorkDate, regularization.company_id);
+      const totalHours = getNetHours(punchInAt, punchOutAt, shift);
+      const earlyReleaseEntry = await isDateEarlyRelease(regularization.company_id, normalizedWorkDate);
+      const isEarlyRelease = Boolean(earlyReleaseEntry);
 
-      let resolvedStatus = resolveAttendanceStatusFromShift(shift, totalHours);
-      let erNote = `Attendance ER approved: ${regularization.reason}`;
+      let resolvedStatus = resolveAttendanceStatusFromShift(shift, totalHours, isEarlyRelease);
+      let erNote = `Attendance AR approved: ${regularization.reason}`;
 
       if (regularization.request_type === 'on_duty') {
         resolvedStatus = regularization.is_half_day ? 'half_day' : 'on_duty';
@@ -906,6 +964,196 @@ router.put('/regularization-requests/:id', authenticate, authorize('company_admi
     res.status(500).json({ message: error.message });
   }
 });
+
+// ─── Early Release Endpoints (Company Admin Feature) ─────────────────────────
+
+// Get all early releases for company
+router.get(
+  '/early-releases',
+  authenticate,
+  authorize('company_admin', 'super_admin'),
+  tenantIsolation,
+  requireCompanyContext,
+  async (req, res) => {
+    try {
+      const result = await query(
+        `SELECT er.*, u.full_name as created_by_name
+         FROM company_early_releases er
+         LEFT JOIN users u ON u.id = er.created_by
+         WHERE er.company_id = $1::int
+         ORDER BY er.release_date DESC`,
+        [req.companyId],
+      );
+      res.json(result.rows);
+    } catch (error) {
+      console.error('Fetch early releases failed', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+);
+
+// Declare or update an early release date
+router.post(
+  '/early-releases',
+  authenticate,
+  authorize('company_admin', 'super_admin'),
+  tenantIsolation,
+  requireCompanyContext,
+  async (req, res) => {
+    try {
+      const { release_date, reason } = req.body;
+      const targetDate = release_date ? release_date.split('T')[0] : getDateKeyInOffset(new Date());
+
+      const erResult = await query(
+        `INSERT INTO company_early_releases (company_id, release_date, reason, created_by, created_at, updated_at)
+         VALUES ($1::int, $2::date, $3, $4::int, NOW(), NOW())
+         ON CONFLICT (company_id, release_date)
+         DO UPDATE SET
+           reason = EXCLUDED.reason,
+           updated_at = NOW()
+         RETURNING *`,
+        [req.companyId, targetDate, reason || 'Early release approved by admin', req.user.id],
+      );
+
+      // Reconcile all attendance records on this date:
+      // Any employee who punched in and was marked half_day or early leave is credited as present (full day)!
+      const updateResult = await query(
+        `UPDATE attendance_records
+         SET status = 'present',
+             is_early_release = TRUE,
+             hl_applied = FALSE,
+             notes = CASE
+               WHEN notes IS NULL OR notes = '' THEN 'Early release approved by admin'
+               WHEN notes NOT LIKE '%Early release approved by admin%' THEN notes || '; Early release approved by admin'
+               ELSE notes
+             END,
+             updated_at = NOW()
+         WHERE company_id = $1::int
+           AND work_date = $2::date
+           AND punch_in_time IS NOT NULL
+           AND status = 'half_day'
+         RETURNING id`,
+        [req.companyId, targetDate],
+      );
+
+      return res.status(201).json({
+        message: `Early release approved for ${targetDate}. Reconciled ${updateResult.rowCount} employee record(s) from Half Day to Present.`,
+        early_release: erResult.rows[0],
+        reconciled_count: updateResult.rowCount,
+      });
+    } catch (error) {
+      console.error('Create early release failed', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+);
+
+// Delete / Revoke an early release date
+router.delete(
+  '/early-releases/:date',
+  authenticate,
+  authorize('company_admin', 'super_admin'),
+  tenantIsolation,
+  requireCompanyContext,
+  async (req, res) => {
+    try {
+      const targetDate = req.params.date;
+      await query(
+        `DELETE FROM company_early_releases
+         WHERE company_id = $1::int AND release_date = $2::date`,
+        [req.companyId, targetDate],
+      );
+
+      // Re-evaluate affected records on that date
+      const affected = await query(
+        `SELECT id, employee_id, work_date, total_hours
+         FROM attendance_records
+         WHERE company_id = $1::int AND work_date = $2::date AND is_early_release = TRUE`,
+        [req.companyId, targetDate],
+      );
+
+      for (const rec of affected.rows) {
+        const shift = await getShiftForWorkDate(rec.employee_id, rec.work_date, req.companyId);
+        const newStatus = resolveAttendanceStatusFromShift(shift, rec.total_hours, false);
+        await query(
+          `UPDATE attendance_records
+           SET is_early_release = FALSE,
+               status = $1,
+               updated_at = NOW()
+           WHERE id = $2::int`,
+          [newStatus, rec.id],
+        );
+      }
+
+      res.json({ message: `Early release revoked for ${targetDate}. Re-evaluated ${affected.rowCount} records.` });
+    } catch (error) {
+      console.error('Revoke early release failed', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+);
+
+// Per-record toggle: Admin can grant or revoke early release for an individual employee record
+router.put(
+  '/records/:id/early-release',
+  authenticate,
+  authorize('company_admin', 'super_admin'),
+  tenantIsolation,
+  requireCompanyContext,
+  async (req, res) => {
+    try {
+      const recordId = Number(req.params.id);
+      const { is_early_release } = req.body;
+
+      const current = await query(
+        'SELECT * FROM attendance_records WHERE id = $1::int AND company_id = $2::int',
+        [recordId, req.companyId],
+      );
+      if (!current.rows.length) {
+        return res.status(404).json({ message: 'Attendance record not found' });
+      }
+
+      const rec = current.rows[0];
+      const isEarly = Boolean(is_early_release);
+      let newStatus = rec.status;
+
+      if (isEarly) {
+        if (rec.punch_in_time) {
+          newStatus = 'present';
+        }
+      } else {
+        const shift = await getShiftForWorkDate(rec.employee_id, rec.work_date, req.companyId);
+        newStatus = resolveAttendanceStatusFromShift(shift, rec.total_hours, false);
+      }
+
+      const result = await query(
+        `UPDATE attendance_records
+         SET is_early_release = $1::boolean,
+             status = $2,
+             hl_applied = CASE WHEN $1::boolean THEN FALSE ELSE hl_applied END,
+             notes = CASE
+               WHEN $1::boolean AND (notes IS NULL OR notes = '') THEN 'Early release approved by admin'
+               WHEN $1::boolean AND notes NOT LIKE '%Early release approved by admin%' THEN notes || '; Early release approved by admin'
+               ELSE notes
+             END,
+             updated_at = NOW()
+         WHERE id = $3::int AND company_id = $4::int
+         RETURNING *`,
+        [isEarly, newStatus, recordId, req.companyId],
+      );
+
+      return res.json({
+        message: isEarly
+          ? 'Early release granted. Record updated to Full Day Present.'
+          : 'Early release revoked. Record re-evaluated.',
+        record: result.rows[0],
+      });
+    } catch (error) {
+      console.error('Toggle record early release failed', error);
+      return res.status(500).json({ message: error.message });
+    }
+  },
+);
 
 export default router;
 

@@ -18,6 +18,7 @@ import { pool, query } from '../db.js';
 import {
   authenticate,
   authorize,
+  ROLE_GROUPS,
   requireCompanyContext,
   tenantIsolation,
 } from '../middleware/auth.middleware.js';
@@ -26,8 +27,168 @@ import { sendEmail } from '../utils/email.js';
 import { runPayrollCycle, calculateEmployeePayroll } from '../services/payrollEngine.js';
 import { validateFormula } from '../services/formulaParser.js';
 import { writePayrollAudit, getRequestMeta } from '../utils/payrollAudit.js';
+import { evaluateSingleDeductionPolicy } from '../services/deductionEngine.js';
+import { STATE_PT_SLABS, validateStatutoryConfig, roundMoney } from '../services/statutoryService.js';
 
 const router = express.Router();
+
+const deductionCategories = ['attendance', 'leave', 'statutory', 'loan', 'advance', 'other'];
+const deductionTypes = [
+  'fixed', 'percentage_basic', 'percentage_gross', 'percentage_eligible',
+  'per_day', 'per_hour', 'half_day', 'full_day', 'per_occurrence', 'emi', 'formula',
+];
+const validateDeductionPolicy = (body) => {
+  if (!String(body.name || '').trim()) return 'Policy name is required.';
+  if (!deductionCategories.includes(body.category)) return 'Invalid deduction category.';
+  if (!deductionTypes.includes(body.calculation_type)) return 'Invalid calculation type.';
+  if (body.calculation_type === 'formula') {
+    const check = validateFormula(body.formula_expression || '');
+    if (!check.valid) return `Invalid formula: ${check.error}`;
+  } else if (!Number.isFinite(Number(body.calculation_value)) || Number(body.calculation_value) < 0) {
+    return 'Calculation value must be a non-negative number.';
+  }
+  if (!body.effective_from || (body.effective_to && body.effective_to < body.effective_from)) return 'Effective dates are invalid.';
+  return null;
+};
+
+// Central deduction policy catalogue. Changes are audited and disabling a rule
+// does not alter existing payroll snapshots.
+router.get('/deduction-policies', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const rows = await query(`SELECT * FROM deduction_policies WHERE company_id = $1 ORDER BY priority, name`, [req.companyId]);
+    res.json(rows.rows);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+router.post('/deduction-policies/preview', authenticate, authorize(...ROLE_GROUPS.ALL_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const error = validateDeductionPolicy(req.body);
+  if (error) return res.status(400).json({ message: error });
+  const p = req.body;
+  try {
+    const emps = await query(
+      `SELECT e.id, e.first_name, e.last_name, e.employee_code, e.department_id, e.designation_id, e.employment_type,
+              esa.gross_salary, esa.ctc, d.name AS department_name
+       FROM employees e
+       LEFT JOIN departments d ON e.department_id = d.id
+       LEFT JOIN LATERAL (
+         SELECT gross_salary, ctc FROM employee_salary_assignments
+         WHERE employee_id = e.id AND salary_status = 'active'
+         ORDER BY effective_from DESC LIMIT 1
+       ) esa ON true
+       WHERE e.company_id = $1 AND e.status = 'active' AND e.deleted_at IS NULL
+       ORDER BY e.first_name`,
+      [req.companyId],
+    );
+
+    const previewPolicy = { ...p, id: p.id || 0, is_active: true };
+    const affected = [];
+    let totalMonthlyImpact = 0;
+
+    for (const emp of emps.rows) {
+      const gross = Number(emp.gross_salary || emp.ctc || 0);
+      const basic = roundMoney(gross * 0.5);
+      const resEval = evaluateSingleDeductionPolicy({
+        policy: previewPolicy,
+        employee: emp,
+        salaryContext: { basicSalary: basic, grossSalary: gross, eligibleSalary: gross },
+        reconciled: { presentDays: 22, confirmedAbsentDays: 1, halfDays: 1, unpaidLeaveDays: 1, lateOccurrences: 2, totalLateMinutes: 30, totalEarlyLeaveMinutes: 0 },
+        dailyRate: roundMoney(gross / 26),
+      });
+      if (resEval && resEval.calculated_amount > 0) {
+        totalMonthlyImpact = roundMoney(totalMonthlyImpact + resEval.calculated_amount);
+        affected.push({
+          employee_id: emp.id,
+          employee_name: `${emp.first_name} ${emp.last_name}`,
+          employee_code: emp.employee_code,
+          department_name: emp.department_name || 'General',
+          gross_salary: gross,
+          calculated_amount: resEval.calculated_amount,
+          formula_text: resEval.formula_text,
+        });
+      }
+    }
+
+    res.json({
+      affected_count: affected.length,
+      total_monthly_impact: totalMonthlyImpact,
+      affected_employees: affected,
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.post('/deduction-policies', authenticate, authorize(...ROLE_GROUPS.ALL_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const error = validateDeductionPolicy(req.body);
+  if (error) return res.status(400).json({ message: error });
+  const p = req.body;
+  try {
+    const result = await query(
+      `INSERT INTO deduction_policies (
+         company_id, name, description, category, calculation_type, calculation_value,
+         effective_from, effective_to, max_monthly_amount, frequency, automatic, approval_required,
+         employee_ids, department_ids, designation_ids, employee_group, formula_expression,
+         eligible_component_codes, rule_config, priority, is_active, created_by
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING *`,
+      [
+        req.companyId, p.name.trim(), p.description || null, p.category, p.calculation_type,
+        Number(p.calculation_value || 0), p.effective_from, p.effective_to || null,
+        p.max_monthly_amount === '' || p.max_monthly_amount == null ? null : Number(p.max_monthly_amount),
+        p.frequency || 'monthly', p.automatic !== false, p.approval_required === true,
+        p.employee_ids || [], p.department_ids || [], p.designation_ids || [],
+        p.employee_group || null, p.formula_expression || null, p.eligible_component_codes || [],
+        JSON.stringify(p.rule_config || {}), p.priority ?? 100, p.is_active !== false, req.user.id,
+      ],
+    );
+    const policy = result.rows[0];
+    await query(`INSERT INTO deduction_policy_audit(policy_id,company_id,actor_id,action,after_values) VALUES($1,$2,$3,'created',$4)`, [policy.id, req.companyId, req.user.id, JSON.stringify(policy)]);
+    res.status(201).json(policy);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+router.put('/deduction-policies/:id', authenticate, authorize(...ROLE_GROUPS.ALL_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const oldResult = await query(`SELECT * FROM deduction_policies WHERE id=$1 AND company_id=$2`, [req.params.id, req.companyId]);
+    if (!oldResult.rows.length) return res.status(404).json({ message: 'Deduction policy not found.' });
+    const old = oldResult.rows[0];
+    const next = { ...old, ...req.body };
+    const error = validateDeductionPolicy(next);
+    if (error) return res.status(400).json({ message: error });
+    const result = await query(
+      `UPDATE deduction_policies SET
+         name=$1, description=$2, category=$3, calculation_type=$4, calculation_value=$5,
+         effective_from=$6, effective_to=$7, max_monthly_amount=$8, frequency=$9,
+         automatic=$10, approval_required=$11, employee_ids=$12, department_ids=$13,
+         designation_ids=$14, employee_group=$15, formula_expression=$16, eligible_component_codes=$17,
+         rule_config=$18, priority=$19, is_active=$20, updated_at=now()
+       WHERE id=$21 AND company_id=$22 RETURNING *`,
+      [
+        next.name, next.description || null, next.category, next.calculation_type, Number(next.calculation_value || 0),
+        next.effective_from, next.effective_to || null,
+        next.max_monthly_amount === '' || next.max_monthly_amount == null ? null : Number(next.max_monthly_amount),
+        next.frequency || 'monthly', next.automatic !== false, next.approval_required === true,
+        next.employee_ids || [], next.department_ids || [], next.designation_ids || [],
+        next.employee_group || null, next.formula_expression || null, next.eligible_component_codes || [],
+        JSON.stringify(next.rule_config || {}), next.priority ?? 100, next.is_active !== false,
+        req.params.id, req.companyId,
+      ],
+    );
+    const action = old.is_active && !result.rows[0].is_active ? 'disabled' : 'updated';
+    await query(`INSERT INTO deduction_policy_audit(policy_id,company_id,actor_id,action,before_values,after_values) VALUES($1,$2,$3,$4,$5,$6)`, [req.params.id, req.companyId, req.user.id, action, JSON.stringify(old), JSON.stringify(result.rows[0])]);
+    res.json(result.rows[0]);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
+router.get('/deduction-policies/:id/audit', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const [auditRows, generatedRows] = await Promise.all([
+      query(`SELECT dpa.*, u.email AS actor_email FROM deduction_policy_audit dpa LEFT JOIN users u ON dpa.actor_id = u.id WHERE dpa.policy_id=$1 AND dpa.company_id=$2 ORDER BY dpa.created_at DESC`, [req.params.id, req.companyId]),
+      query(`SELECT pdl.*, e.first_name, e.last_name, e.employee_code FROM payroll_deduction_ledger pdl JOIN employees e ON pdl.employee_id = e.id WHERE pdl.policy_id=$1 AND pdl.company_id=$2 ORDER BY pdl.created_at DESC LIMIT 50`, [req.params.id, req.companyId]),
+    ]);
+    res.json({ audit: auditRows.rows, generated: generatedRows.rows });
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PAYROLL SETTINGS
@@ -70,7 +231,7 @@ router.get('/settings', authenticate, tenantIsolation, requireCompanyContext, as
   }
 });
 
-router.put('/settings', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
+router.put('/settings', authenticate, authorize(...ROLE_GROUPS.ALL_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
   const {
     salary_cycle = 'monthly',
     payroll_start_day = 1,
@@ -79,32 +240,84 @@ router.put('/settings', authenticate, authorize('company_admin', 'super_admin'),
     working_days_rule = 26,
     overtime_rate = 1.5,
     late_penalty_enabled = true,
+    lwp_salary_basis = 'gross',
+    lwp_divisor_type = 'working_days',
+    lwp_custom_divisor = 30,
+    lwp_fixed_daily_amount = 0,
+    absent_deduction_enabled = true,
+    absent_deduction_basis = 'gross',
+    absent_requires_approval = false,
+    absent_max_monthly_amount = null,
+    half_day_deduction_pct = 50,
+    half_day_deduction_basis = 'gross',
+    half_day_auto_apply = true,
+    half_day_requires_approval = false,
+    half_day_max_monthly_count = null,
+    unauthorized_absence_policy = {},
+    late_policy_config = {},
+    early_leave_policy_config = {},
+    sandwich_policy_enabled = false,
   } = req.body;
 
   try {
+    const oldRes = await query('SELECT * FROM payroll_settings WHERE company_id = $1', [req.companyId]);
     const result = await query(
       `INSERT INTO payroll_settings
          (company_id, salary_cycle, payroll_start_day, payroll_end_day,
-          salary_payout_day, working_days_rule, overtime_rate, late_penalty_enabled, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())
+          salary_payout_day, working_days_rule, overtime_rate, late_penalty_enabled,
+          lwp_salary_basis, lwp_divisor_type, lwp_custom_divisor, lwp_fixed_daily_amount,
+          absent_deduction_enabled, absent_deduction_basis, absent_requires_approval, absent_max_monthly_amount,
+          half_day_deduction_pct, half_day_deduction_basis, half_day_auto_apply, half_day_requires_approval, half_day_max_monthly_count,
+          unauthorized_absence_policy, late_policy_config, early_leave_policy_config, sandwich_policy_enabled, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,now())
        ON CONFLICT (company_id) DO UPDATE SET
-         salary_cycle         = EXCLUDED.salary_cycle,
-         payroll_start_day    = EXCLUDED.payroll_start_day,
-         payroll_end_day      = EXCLUDED.payroll_end_day,
-         salary_payout_day    = EXCLUDED.salary_payout_day,
-         working_days_rule    = EXCLUDED.working_days_rule,
-         overtime_rate        = EXCLUDED.overtime_rate,
-         late_penalty_enabled = EXCLUDED.late_penalty_enabled,
-         updated_at           = now()
+         salary_cycle                = EXCLUDED.salary_cycle,
+         payroll_start_day           = EXCLUDED.payroll_start_day,
+         payroll_end_day             = EXCLUDED.payroll_end_day,
+         salary_payout_day           = EXCLUDED.salary_payout_day,
+         working_days_rule           = EXCLUDED.working_days_rule,
+         overtime_rate               = EXCLUDED.overtime_rate,
+         late_penalty_enabled        = EXCLUDED.late_penalty_enabled,
+         lwp_salary_basis            = EXCLUDED.lwp_salary_basis,
+         lwp_divisor_type            = EXCLUDED.lwp_divisor_type,
+         lwp_custom_divisor          = EXCLUDED.lwp_custom_divisor,
+         lwp_fixed_daily_amount      = EXCLUDED.lwp_fixed_daily_amount,
+         absent_deduction_enabled    = EXCLUDED.absent_deduction_enabled,
+         absent_deduction_basis      = EXCLUDED.absent_deduction_basis,
+         absent_requires_approval    = EXCLUDED.absent_requires_approval,
+         absent_max_monthly_amount   = EXCLUDED.absent_max_monthly_amount,
+         half_day_deduction_pct      = EXCLUDED.half_day_deduction_pct,
+         half_day_deduction_basis    = EXCLUDED.half_day_deduction_basis,
+         half_day_auto_apply         = EXCLUDED.half_day_auto_apply,
+         half_day_requires_approval  = EXCLUDED.half_day_requires_approval,
+         half_day_max_monthly_count  = EXCLUDED.half_day_max_monthly_count,
+         unauthorized_absence_policy = EXCLUDED.unauthorized_absence_policy,
+         late_policy_config          = EXCLUDED.late_policy_config,
+         early_leave_policy_config   = EXCLUDED.early_leave_policy_config,
+         sandwich_policy_enabled     = EXCLUDED.sandwich_policy_enabled,
+         updated_at                  = now()
        RETURNING *`,
-      [req.companyId, salary_cycle, payroll_start_day, payroll_end_day,
-       salary_payout_day, working_days_rule, overtime_rate, late_penalty_enabled],
+      [
+        req.companyId, salary_cycle, payroll_start_day, payroll_end_day,
+        salary_payout_day, working_days_rule, overtime_rate, late_penalty_enabled,
+        lwp_salary_basis, lwp_divisor_type, Number(lwp_custom_divisor || 30), Number(lwp_fixed_daily_amount || 0),
+        Boolean(absent_deduction_enabled), absent_deduction_basis, Boolean(absent_requires_approval),
+        absent_max_monthly_amount === '' || absent_max_monthly_amount == null ? null : Number(absent_max_monthly_amount),
+        Number(half_day_deduction_pct ?? 50), half_day_deduction_basis, Boolean(half_day_auto_apply),
+        Boolean(half_day_requires_approval),
+        half_day_max_monthly_count === '' || half_day_max_monthly_count == null ? null : Number(half_day_max_monthly_count),
+        JSON.stringify(unauthorized_absence_policy || {}),
+        JSON.stringify(late_policy_config || {}),
+        JSON.stringify(early_leave_policy_config || {}),
+        Boolean(sandwich_policy_enabled),
+      ],
     );
 
     await writePayrollAudit({
       companyId: req.companyId, userId: req.user.id,
       action: 'settings_updated', entityType: 'payroll_settings',
-      newValues: req.body, ...getRequestMeta(req),
+      oldValues: oldRes.rows[0] || null,
+      newValues: result.rows[0], ...getRequestMeta(req),
     });
 
     if (req.body.company_seal_url !== undefined || req.body.authorized_signature_url !== undefined) {
@@ -734,10 +947,10 @@ router.post('/cycles/:id/run', authenticate, authorize('company_admin', 'super_a
       null, // Use global pool for bulk run
     );
 
-    // Update cycle status to draft (ready for review)
+    // Update cycle status to calculated (ready for review)
     await query(
       'UPDATE payroll_cycles SET status = $1, updated_at = now() WHERE id = $2',
-      ['draft', cycleId],
+      ['calculated', cycleId],
     );
 
     await writePayrollAudit({
@@ -760,7 +973,29 @@ router.post('/cycles/:id/run', authenticate, authorize('company_admin', 'super_a
   }
 });
 
-router.post('/cycles/:id/approve', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
+router.post('/cycles/:id/submit-review', authenticate, authorize(...ROLE_GROUPS.PAYROLL_OPERATORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const cycleId = Number(req.params.id);
+  try {
+    const result = await query(
+      `UPDATE payroll_cycles SET status = 'pending_review', updated_at = now()
+       WHERE id = $1 AND company_id = $2 AND status IN ('draft','calculated')
+       RETURNING *`,
+      [cycleId, req.companyId],
+    );
+    if (!result.rows.length) return res.status(409).json({ message: 'Cycle must be calculated or draft before submitting for review.' });
+    await query(`UPDATE payroll_run_items SET status = 'pending_review', updated_at = now() WHERE cycle_id = $1 AND frozen_at IS NULL`, [cycleId]);
+    await writePayrollAudit({
+      companyId: req.companyId, userId: req.user.id,
+      action: 'payroll_submitted_review', entityType: 'payroll_cycle', entityId: cycleId,
+      ...getRequestMeta(req),
+    });
+    res.json({ message: 'Payroll cycle submitted for review', cycle: result.rows[0] });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.post('/cycles/:id/approve', authenticate, authorize(...ROLE_GROUPS.PAYROLL_APPROVERS), tenantIsolation, requireCompanyContext, async (req, res) => {
   const cycleId = Number(req.params.id);
   const client  = await pool.connect();
 
@@ -777,7 +1012,7 @@ router.post('/cycles/:id/approve', authenticate, authorize('company_admin', 'sup
     }
 
     const cycle = cycleResult.rows[0];
-    if (cycle.status !== 'draft' && cycle.status !== 'processing') {
+    if (!['draft', 'processing', 'calculated', 'pending_review', 'reversed'].includes(cycle.status)) {
       await client.query('ROLLBACK');
       return res.status(409).json({ message: `Cannot approve a ${cycle.status} cycle` });
     }
@@ -788,6 +1023,52 @@ router.post('/cycles/:id/approve', authenticate, authorize('company_admin', 'sup
        SET status = 'approved', frozen_at = now(), approved_by = $1, approved_at = now(), updated_at = now()
        WHERE cycle_id = $2 AND frozen_at IS NULL`,
       [req.user.id, cycleId],
+    );
+
+    // Finalize pending loan repayments for this cycle (prevent over-recovery!)
+    const loanReps = await client.query(
+      `UPDATE loan_repayments SET status = 'deducted'
+       WHERE cycle_id = $1 AND company_id = $2 AND status = 'pending'
+       RETURNING loan_id, amount`,
+      [cycleId, req.companyId],
+    );
+    for (const rep of loanReps.rows) {
+      await client.query(
+        `UPDATE employee_loans
+         SET outstanding_balance = GREATEST(0, outstanding_balance - $1),
+             paid_emis = paid_emis + 1,
+             status = CASE WHEN GREATEST(0, outstanding_balance - $1) <= 0 THEN 'closed' ELSE status END,
+             updated_at = now()
+         WHERE id = $2 AND company_id = $3`,
+        [rep.amount, rep.loan_id, req.companyId],
+      );
+    }
+
+    // Finalize pending salary advance recoveries for this cycle
+    const advReps = await client.query(
+      `UPDATE advance_recoveries SET status = 'deducted'
+       WHERE cycle_id = $1 AND company_id = $2 AND status = 'pending'
+       RETURNING advance_id, amount`,
+      [cycleId, req.companyId],
+    );
+    for (const rep of advReps.rows) {
+      await client.query(
+        `UPDATE salary_advances
+         SET outstanding_amount = GREATEST(0, outstanding_amount - $1),
+             status = CASE WHEN GREATEST(0, outstanding_amount - $1) <= 0 THEN 'recovered' ELSE status END,
+             updated_at = now()
+         WHERE id = $2 AND company_id = $3`,
+        [rep.amount, rep.advance_id, req.companyId],
+      );
+    }
+
+    // Mark one-time policies used in this cycle
+    await client.query(
+      `UPDATE deduction_policies dp
+       SET one_time_applied_cycle_id = $1, updated_at = now()
+       FROM payroll_deduction_ledger pdl
+       WHERE pdl.cycle_id = $1 AND pdl.policy_id = dp.id AND dp.frequency = 'one_time' AND dp.one_time_applied_cycle_id IS NULL`,
+      [cycleId],
     );
 
     // Update cycle
@@ -801,6 +1082,7 @@ router.post('/cycles/:id/approve', authenticate, authorize('company_admin', 'sup
     await writePayrollAudit({
       companyId: req.companyId, userId: req.user.id,
       action: 'payroll_approved', entityType: 'payroll_cycle', entityId: cycleId,
+      newValues: { loans_settled: loanReps.rowCount, advances_settled: advReps.rowCount },
       ...getRequestMeta(req),
     });
 
@@ -813,7 +1095,29 @@ router.post('/cycles/:id/approve', authenticate, authorize('company_admin', 'sup
   }
 });
 
-router.post('/cycles/:id/mark-paid', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
+router.post('/cycles/:id/publish', authenticate, authorize(...ROLE_GROUPS.PAYROLL_OPERATORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const cycleId = Number(req.params.id);
+  try {
+    const result = await query(
+      `UPDATE payroll_cycles SET status = 'published', updated_at = now()
+       WHERE id = $1 AND company_id = $2 AND status = 'approved'
+       RETURNING *`,
+      [cycleId, req.companyId],
+    );
+    if (!result.rows.length) return res.status(409).json({ message: 'Cycle must be approved before publishing payslips.' });
+    await query(`UPDATE payroll_run_items SET status = 'published', updated_at = now() WHERE cycle_id = $1`, [cycleId]);
+    await writePayrollAudit({
+      companyId: req.companyId, userId: req.user.id,
+      action: 'payroll_published', entityType: 'payroll_cycle', entityId: cycleId,
+      ...getRequestMeta(req),
+    });
+    res.json({ message: 'Payslips published to employees', cycle: result.rows[0] });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.post('/cycles/:id/mark-paid', authenticate, authorize(...ROLE_GROUPS.PAYROLL_APPROVERS), tenantIsolation, requireCompanyContext, async (req, res) => {
   const cycleId = Number(req.params.id);
   const { send_emails = false } = req.body;
   const client  = await pool.connect();
@@ -831,9 +1135,9 @@ router.post('/cycles/:id/mark-paid', authenticate, authorize('company_admin', 's
     }
 
     const cycle = cycleResult.rows[0];
-    if (cycle.status !== 'approved') {
+    if (!['approved', 'published'].includes(cycle.status)) {
       await client.query('ROLLBACK');
-      return res.status(409).json({ message: 'Cycle must be approved before marking paid' });
+      return res.status(409).json({ message: 'Cycle must be approved or published before marking paid' });
     }
 
     await client.query(
@@ -888,11 +1192,11 @@ router.post('/cycles/:id/mark-paid', authenticate, authorize('company_admin', 's
   }
 });
 
-router.post('/cycles/:id/cancel', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
+router.post('/cycles/:id/cancel', authenticate, authorize(...ROLE_GROUPS.PAYROLL_APPROVERS), tenantIsolation, requireCompanyContext, async (req, res) => {
   const cycleId = Number(req.params.id);
   try {
     const result = await query(
-      "UPDATE payroll_cycles SET status = 'cancelled', updated_at = now() WHERE id = $1 AND company_id = $2 AND status IN ('draft','processing') RETURNING *",
+      "UPDATE payroll_cycles SET status = 'cancelled', updated_at = now() WHERE id = $1 AND company_id = $2 AND status IN ('draft','processing','calculated','pending_review') RETURNING *",
       [cycleId, req.companyId],
     );
     if (result.rows.length === 0) return res.status(409).json({ message: 'Cannot cancel — cycle not found or already approved/paid' });
@@ -902,32 +1206,75 @@ router.post('/cycles/:id/cancel', authenticate, authorize('company_admin', 'supe
   }
 });
 
-router.post('/cycles/:id/revert', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
+router.post('/cycles/:id/revert', authenticate, authorize(...ROLE_GROUPS.PAYROLL_APPROVERS), tenantIsolation, requireCompanyContext, async (req, res) => {
   const cycleId = Number(req.params.id);
+  const { reason = 'Authorized payroll reversal' } = req.body || {};
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    
+
     const cycleRes = await client.query('SELECT status FROM payroll_cycles WHERE id = $1 AND company_id = $2 FOR UPDATE', [cycleId, req.companyId]);
     if (cycleRes.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ message: 'Cycle not found' });
     }
     const cycle = cycleRes.rows[0];
-    if (cycle.status !== 'paid' && cycle.status !== 'approved') {
+    if (!['paid', 'approved', 'published'].includes(cycle.status)) {
       await client.query('ROLLBACK');
       return res.status(409).json({ message: `Cannot revert a ${cycle.status} cycle` });
     }
 
-    // Revert cycle status back to draft, unfreeze items, and remove paid_at date
+    // Restore any loan repayments deducted by this cycle
+    const revLoans = await client.query(
+      `UPDATE loan_repayments SET status = 'reversed'
+       WHERE cycle_id = $1 AND company_id = $2 AND status = 'deducted'
+       RETURNING loan_id, amount`,
+      [cycleId, req.companyId],
+    );
+    for (const rep of revLoans.rows) {
+      await client.query(
+        `UPDATE employee_loans
+         SET outstanding_balance = outstanding_balance + $1,
+             paid_emis = GREATEST(0, paid_emis - 1),
+             status = 'active',
+             updated_at = now()
+         WHERE id = $2 AND company_id = $3`,
+        [rep.amount, rep.loan_id, req.companyId],
+      );
+    }
+
+    // Restore any advance recoveries deducted by this cycle
+    const revAdv = await client.query(
+      `UPDATE advance_recoveries SET status = 'reversed'
+       WHERE cycle_id = $1 AND company_id = $2 AND status = 'deducted'
+       RETURNING advance_id, amount`,
+      [cycleId, req.companyId],
+    );
+    for (const rep of revAdv.rows) {
+      await client.query(
+        `UPDATE salary_advances
+         SET outstanding_amount = outstanding_amount + $1,
+             status = 'active',
+             updated_at = now()
+         WHERE id = $2 AND company_id = $3`,
+        [rep.amount, rep.advance_id, req.companyId],
+      );
+    }
+
+    // Release one-time policies tied to this cycle
+    await client.query(
+      `UPDATE deduction_policies SET one_time_applied_cycle_id = NULL WHERE one_time_applied_cycle_id = $1 AND company_id = $2`,
+      [cycleId, req.companyId],
+    );
+
     const updated = await client.query(
-      "UPDATE payroll_cycles SET status = 'draft', paid_at = NULL, approved_at = NULL, updated_at = now() WHERE id = $1 RETURNING *",
+      "UPDATE payroll_cycles SET status = 'reversed', paid_at = NULL, approved_at = NULL, updated_at = now() WHERE id = $1 RETURNING *",
       [cycleId]
     );
-    
-    // Unfreeze run items
+
+    // Unfreeze run items so authorized admin can re-run or adjust
     await client.query(
-      "UPDATE payroll_run_items SET frozen_at = NULL, updated_at = now() WHERE cycle_id = $1",
+      "UPDATE payroll_run_items SET status = 'reversed', frozen_at = NULL, updated_at = now() WHERE cycle_id = $1",
       [cycleId]
     );
 
@@ -936,10 +1283,12 @@ router.post('/cycles/:id/revert', authenticate, authorize('company_admin', 'supe
     await writePayrollAudit({
       companyId: req.companyId, userId: req.user.id,
       action: 'payroll_reverted', entityType: 'payroll_cycle', entityId: cycleId,
-      newValues: { status: 'draft' }, ...getRequestMeta(req),
+      oldValues: { status: cycle.status },
+      newValues: { status: 'reversed', reason, reversed_loans: revLoans.rowCount, reversed_advances: revAdv.rowCount },
+      ...getRequestMeta(req),
     });
 
-    res.json({ message: 'Payroll reverted to draft', cycle: updated.rows[0] });
+    res.json({ message: 'Payroll reversed and unfrozen. Loan/advance balances restored.', cycle: updated.rows[0] });
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch {}
     res.status(500).json({ message: err.message });
@@ -973,7 +1322,7 @@ router.get('/cycles/:id/items', authenticate, tenantIsolation, requireCompanyCon
   }
 });
 
-router.get('/run-items/:id', authenticate, tenantIsolation, requireCompanyContext, async (req, res) => {
+router.get('/run-items/:id', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
   try {
     const result = await query(
       `SELECT pri.*,
@@ -990,22 +1339,37 @@ router.get('/run-items/:id', authenticate, tenantIsolation, requireCompanyContex
     );
     if (result.rows.length === 0) return res.status(404).json({ message: 'Run item not found' });
 
-    // Fetch adjustments
-    const adjResult = await query(
-      'SELECT * FROM payroll_adjustments WHERE run_item_id = $1 ORDER BY created_at',
-      [req.params.id],
-    );
+    const [adjResult, ledgerResult] = await Promise.all([
+      query('SELECT * FROM payroll_adjustments WHERE run_item_id = $1 ORDER BY created_at', [req.params.id]),
+      query('SELECT * FROM payroll_deduction_ledger WHERE run_item_id = $1 ORDER BY is_employer_only ASC, id ASC', [req.params.id]),
+    ]);
 
-    res.json({ ...result.rows[0], adjustments: adjResult.rows });
+    res.json({ ...result.rows[0], adjustments: adjResult.rows, deduction_ledger: ledgerResult.rows });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-router.put('/run-items/:id/adjust', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
-  const { adjustment_type, label, reason, amount } = req.body;
+router.get('/run-items/:id/deduction-ledger', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const rows = await query(
+      `SELECT pdl.*, u.email AS approved_by_email
+       FROM payroll_deduction_ledger pdl
+       LEFT JOIN users u ON pdl.approved_by = u.id
+       WHERE pdl.run_item_id = $1 AND pdl.company_id = $2
+       ORDER BY pdl.is_employer_only ASC, pdl.id ASC`,
+      [req.params.id, req.companyId],
+    );
+    res.json(rows.rows);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
 
-  if (!adjustment_type || !label || !reason || !amount) {
+router.put('/run-items/:id/adjust', authenticate, authorize(...ROLE_GROUPS.PAYROLL_OPERATORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const { adjustment_type, label, reason, amount, category = 'other' } = req.body;
+
+  if (!adjustment_type || !label || !String(reason || '').trim() || !amount) {
     return res.status(400).json({ message: 'adjustment_type, label, reason, amount are required' });
   }
 
@@ -1022,28 +1386,53 @@ router.put('/run-items/:id/adjust', authenticate, authorize('company_admin', 'su
       await client.query('ROLLBACK');
       return res.status(404).json({ message: 'Run item not found' });
     }
-    if (itemResult.rows[0].frozen_at) {
+    const item = itemResult.rows[0];
+    if (item.frozen_at) {
       await client.query('ROLLBACK');
-      return res.status(409).json({ message: 'Cannot adjust a frozen payroll item' });
+      return res.status(409).json({ message: 'Cannot adjust a frozen payroll item. Use an authorized reversal first.' });
     }
 
-    // Insert adjustment
+    const beforeValue = Number(item.net_salary || 0);
+    const numAmt = roundMoney(amount);
+    const sign = adjustment_type === 'earning' ? 1 : -1;
+    const afterValue = Math.max(0, roundMoney(beforeValue + sign * numAmt));
+
+    // Insert adjustment with before & after values
     const adjResult = await client.query(
-      `INSERT INTO payroll_adjustments (company_id, run_item_id, employee_id, adjustment_type, label, reason, amount, applied_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [req.companyId, req.params.id, itemResult.rows[0].employee_id, adjustment_type, label, reason, amount, req.user.id],
+      `INSERT INTO payroll_adjustments
+         (company_id, run_item_id, employee_id, adjustment_type, label, reason, amount, category, before_value, after_value, applied_by, approved_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11) RETURNING *`,
+      [req.companyId, req.params.id, item.employee_id, adjustment_type, label, reason.trim(), numAmt, category, beforeValue, afterValue, req.user.id],
     );
 
-    // Recompute net salary
-    const sign = adjustment_type === 'earning' ? 1 : -1;
+    // Also add adjustment deduction to deduction ledger if it is a deduction
+    if (adjustment_type === 'deduction') {
+      const cycleRes = await client.query('SELECT cycle_month, cycle_year FROM payroll_cycles WHERE id = $1', [item.cycle_id]);
+      const cy = cycleRes.rows[0] || { cycle_month: 1, cycle_year: new Date().getFullYear() };
+      await client.query(
+        `INSERT INTO payroll_deduction_ledger (
+           company_id, cycle_id, run_item_id, employee_id, deduction_code, deduction_name,
+           category, calculation_type, original_basis_amount, rate_or_value, units_or_occurrences,
+           formula_text, explanation, calculated_amount, source_type, source_id, source_ref_key,
+           approval_status, approved_by, payroll_month, payroll_year
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'fixed',$8,$8,1,$9,$10,$8,'adjustment',$11,$12,'approved',$13,$14,$15)`,
+        [
+          req.companyId, item.cycle_id, item.id, item.employee_id,
+          `ADJ_${adjResult.rows[0].id}`, label, category, numAmt,
+          `Manual Adjustment: ₹${numAmt.toLocaleString('en-IN')}`, reason.trim(),
+          adjResult.rows[0].id, `ADJ_${adjResult.rows[0].id}`, req.user.id, cy.cycle_month, cy.cycle_year,
+        ],
+      );
+    }
+
     await client.query(
       `UPDATE payroll_run_items SET
-         net_salary   = net_salary + $1,
-         total_earnings    = CASE WHEN $2 = 'earning' THEN total_earnings + $3 ELSE total_earnings END,
-         total_deductions  = CASE WHEN $2 = 'deduction' THEN total_deductions + $3 ELSE total_deductions END,
-         updated_at   = now()
+         net_salary       = $1,
+         total_earnings   = CASE WHEN $2 = 'earning' THEN total_earnings + $3 ELSE total_earnings END,
+         total_deductions = CASE WHEN $2 = 'deduction' THEN total_deductions + $3 ELSE total_deductions END,
+         updated_at       = now()
        WHERE id = $4`,
-      [sign * amount, adjustment_type, amount, req.params.id],
+      [afterValue, adjustment_type, numAmt, req.params.id],
     );
 
     await client.query('COMMIT');
@@ -1051,7 +1440,9 @@ router.put('/run-items/:id/adjust', authenticate, authorize('company_admin', 'su
     await writePayrollAudit({
       companyId: req.companyId, userId: req.user.id,
       action: 'run_item_adjusted', entityType: 'payroll_run_item', entityId: Number(req.params.id),
-      newValues: adjResult.rows[0], ...getRequestMeta(req),
+      oldValues: { net_salary: beforeValue },
+      newValues: { ...adjResult.rows[0], net_salary: afterValue },
+      ...getRequestMeta(req),
     });
 
     res.json(adjResult.rows[0]);
@@ -1246,11 +1637,11 @@ router.get('/run-items/:id/payslip', authenticate, tenantIsolation, requireCompa
 
     const item = result.rows[0];
 
-    // Fetch adjustments
-    const adjResult = await query(
-      'SELECT * FROM payroll_adjustments WHERE run_item_id = $1 ORDER BY created_at',
-      [req.params.id],
-    );
+    // Fetch adjustments & itemized deduction ledger
+    const [adjResult, ledgerResult] = await Promise.all([
+      query('SELECT * FROM payroll_adjustments WHERE run_item_id = $1 ORDER BY created_at', [req.params.id]),
+      query('SELECT deduction_code, deduction_name, category, calculation_type, original_basis_amount, rate_or_value, units_or_occurrences, divisor, formula_text, explanation, calculated_amount, is_employer_only FROM payroll_deduction_ledger WHERE run_item_id = $1 ORDER BY is_employer_only ASC, id ASC', [req.params.id]),
+    ]);
 
     // Update viewed_at if employee
     if (req.user.role === 'employee') {
@@ -1260,7 +1651,11 @@ router.get('/run-items/:id/payslip', authenticate, tenantIsolation, requireCompa
       );
     }
 
-    res.json({ ...item, adjustments: adjResult.rows });
+    res.json({
+      ...item,
+      adjustments: adjResult.rows,
+      deduction_ledger: ledgerResult.rows.filter((r) => !r.is_employer_only),
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -1279,11 +1674,13 @@ router.get('/my-payslips', authenticate, tenantIsolation, async (req, res) => {
     const result = await query(
       `SELECT pri.id, pri.cycle_id, pri.gross_salary, pri.net_salary, pri.status, pri.frozen_at,
          pc.cycle_month, pc.cycle_year, pc.period_start, pc.period_end, pc.payout_date,
-         pri.present_days, pri.working_days, pri.total_deductions, pri.incentive_total, pri.attendance_snapshot
+         pri.present_days, pri.working_days, pri.absent_days, pri.paid_leave_days, pri.unpaid_leave_days,
+         pri.total_deductions, pri.leave_deduction, pri.late_penalty, pri.incentive_total,
+         pri.attendance_snapshot, pri.deductions_snapshot, pri.reconciliation_snapshot
        FROM payroll_run_items pri
        JOIN payroll_cycles pc ON pri.cycle_id = pc.id
        WHERE pri.employee_id = $1 AND pri.company_id = $2
-         AND pri.status IN ('approved','paid')
+         AND pri.status IN ('approved','published','paid')
        ORDER BY pc.cycle_year DESC, pc.cycle_month DESC`,
       [emp.id, emp.company_id],
     );
@@ -1322,13 +1719,24 @@ router.get('/my-payslips/:runItemId', authenticate, tenantIsolation, async (req,
        JOIN payroll_cycles pc ON pri.cycle_id = pc.id
        JOIN companies c ON pri.company_id = c.id
        LEFT JOIN employee_salary_assignments esa ON pri.assignment_id = esa.id
-       WHERE pri.id = $1 AND pri.employee_id = $2 AND pri.status IN ('approved','paid')`,
+       WHERE pri.id = $1 AND pri.employee_id = $2 AND pri.status IN ('approved','published','paid')`,
       [req.params.runItemId, emp.id],
     );
 
     if (result.rows.length === 0) return res.status(404).json({ message: 'Payslip not found' });
 
-    res.json(result.rows[0]);
+    // Fetch sanitized deduction breakdown ledger (no internal confidential admin audit notes)
+    const ledgerRes = await query(
+      `SELECT deduction_code, deduction_name, category, calculation_type,
+              original_basis_amount, rate_or_value, units_or_occurrences, divisor,
+              formula_text, explanation, calculated_amount, payroll_month, payroll_year
+       FROM payroll_deduction_ledger
+       WHERE run_item_id = $1 AND is_employer_only = false
+       ORDER BY id ASC`,
+      [req.params.runItemId],
+    );
+
+    res.json({ ...result.rows[0], deduction_ledger: ledgerRes.rows });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -1633,6 +2041,429 @@ router.post('/payslips/:payrollId', authenticate, authorize('company_admin', 'su
       [payroll.id, payroll.employee_id, req.companyId, payslipUrl],
     );
     res.status(201).json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// EMPLOYEE LOANS & SALARY ADVANCES (Phase 8)
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.get('/loans', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const result = await query(
+      `SELECT l.*, e.first_name, e.last_name, e.employee_code, d.name AS department_name
+       FROM employee_loans l
+       JOIN employees e ON l.employee_id = e.id
+       LEFT JOIN departments d ON e.department_id = d.id
+       WHERE l.company_id = $1
+       ORDER BY CASE l.status WHEN 'active' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, l.created_at DESC`,
+      [req.companyId],
+    );
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.post('/loans', authenticate, authorize(...ROLE_GROUPS.PAYROLL_OPERATORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const {
+    employee_id, loan_reference, loan_type = 'personal',
+    principal_amount, interest_rate = 0, emi_count, emi_amount,
+    loan_start_date, recovery_start_month, recovery_start_year,
+    recovery_end_month = null, recovery_end_year = null, notes = '',
+  } = req.body;
+
+  if (!employee_id || !principal_amount || !emi_count || !loan_start_date || !recovery_start_month || !recovery_start_year) {
+    return res.status(400).json({ message: 'employee_id, principal_amount, emi_count, loan_start_date, recovery_start_month, recovery_start_year are required.' });
+  }
+
+  const principal = roundMoney(principal_amount);
+  const rate = Number(interest_rate || 0);
+  const count = Math.max(1, Number(emi_count));
+  const totalRepayable = roundMoney(principal + (principal * (rate / 100)));
+  const computedEmi = emi_amount && Number(emi_amount) > 0 ? roundMoney(emi_amount) : roundMoney(totalRepayable / count);
+
+  try {
+    const ref = loan_reference || `LN-${Date.now().toString().slice(-6)}`;
+    const result = await query(
+      `INSERT INTO employee_loans (
+         company_id, employee_id, loan_reference, loan_type, principal_amount, interest_rate,
+         total_repayable, emi_amount, emi_count, paid_emis, outstanding_balance,
+         loan_start_date, recovery_start_month, recovery_start_year,
+         recovery_end_month, recovery_end_year, status, notes, created_by
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,0,$7,$10,$11,$12,$13,$14,'active',$15,$16)
+       RETURNING *`,
+      [
+        req.companyId, employee_id, ref, loan_type, principal, rate,
+        totalRepayable, computedEmi, count, loan_start_date,
+        Number(recovery_start_month), Number(recovery_start_year),
+        recovery_end_month ? Number(recovery_end_month) : null,
+        recovery_end_year ? Number(recovery_end_year) : null,
+        notes, req.user.id,
+      ],
+    );
+    await writePayrollAudit({
+      companyId: req.companyId, userId: req.user.id,
+      action: 'loan_created', entityType: 'employee_loan', entityId: result.rows[0].id,
+      newValues: result.rows[0], ...getRequestMeta(req),
+    });
+    res.status(201).json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.put('/loans/:id', authenticate, authorize(...ROLE_GROUPS.PAYROLL_OPERATORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const { action, emi_amount, notes, closure_amount } = req.body;
+  try {
+    const curRes = await query('SELECT * FROM employee_loans WHERE id = $1 AND company_id = $2', [req.params.id, req.companyId]);
+    if (!curRes.rows.length) return res.status(404).json({ message: 'Loan not found' });
+    const loan = curRes.rows[0];
+
+    let nextStatus = loan.status;
+    let nextBalance = Number(loan.outstanding_balance);
+    if (action === 'pause') nextStatus = 'paused';
+    else if (action === 'resume') nextStatus = nextBalance > 0 ? 'active' : 'closed';
+    else if (action === 'cancel') nextStatus = 'cancelled';
+    else if (action === 'early_closure') {
+      const paid = closure_amount != null ? Math.min(nextBalance, roundMoney(closure_amount)) : nextBalance;
+      await query(
+        `INSERT INTO loan_repayments (company_id, loan_id, employee_id, amount, repayment_type, status, notes, created_by)
+         VALUES ($1,$2,$3,$4,'early_closure','deducted',$5,$6)`,
+        [req.companyId, loan.id, loan.employee_id, paid, notes || 'Early loan closure settlement', req.user.id],
+      );
+      nextBalance = Math.max(0, roundMoney(nextBalance - paid));
+      nextStatus = nextBalance <= 0 ? 'closed' : loan.status;
+    }
+
+    const updated = await query(
+      `UPDATE employee_loans
+       SET status = $1,
+           outstanding_balance = $2,
+           emi_amount = COALESCE($3, emi_amount),
+           notes = COALESCE($4, notes),
+           updated_at = now()
+       WHERE id = $5 AND company_id = $6 RETURNING *`,
+      [nextStatus, nextBalance, emi_amount ?? null, notes ?? null, req.params.id, req.companyId],
+    );
+    await writePayrollAudit({
+      companyId: req.companyId, userId: req.user.id,
+      action: `loan_${action || 'updated'}`, entityType: 'employee_loan', entityId: loan.id,
+      oldValues: loan, newValues: updated.rows[0], ...getRequestMeta(req),
+    });
+    res.json(updated.rows[0]);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.get('/loans/:id/repayments', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const result = await query(
+      `SELECT lr.*, pc.cycle_month, pc.cycle_year
+       FROM loan_repayments lr
+       LEFT JOIN payroll_cycles pc ON lr.cycle_id = pc.id
+       WHERE lr.loan_id = $1 AND lr.company_id = $2
+       ORDER BY lr.created_at DESC`,
+      [req.params.id, req.companyId],
+    );
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.get('/advances', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const result = await query(
+      `SELECT sa.*, e.first_name, e.last_name, e.employee_code
+       FROM salary_advances sa
+       JOIN employees e ON sa.employee_id = e.id
+       WHERE sa.company_id = $1
+       ORDER BY CASE sa.status WHEN 'active' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END, sa.created_at DESC`,
+      [req.companyId],
+    );
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.post('/advances', authenticate, authorize(...ROLE_GROUPS.PAYROLL_OPERATORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const {
+    employee_id, advance_reference, advance_amount, approval_date,
+    recovery_schedule = 'single', installment_amount,
+    recovery_start_month, recovery_start_year, notes = '',
+  } = req.body;
+
+  if (!employee_id || !advance_amount || !approval_date || !recovery_start_month || !recovery_start_year) {
+    return res.status(400).json({ message: 'employee_id, advance_amount, approval_date, recovery_start_month, recovery_start_year are required.' });
+  }
+  const amt = roundMoney(advance_amount);
+  const instAmt = recovery_schedule === 'single'
+    ? amt
+    : roundMoney(installment_amount && Number(installment_amount) > 0 ? installment_amount : amt);
+
+  try {
+    const ref = advance_reference || `ADV-${Date.now().toString().slice(-6)}`;
+    const result = await query(
+      `INSERT INTO salary_advances (
+         company_id, employee_id, advance_reference, advance_amount, approval_date,
+         recovery_schedule, installment_amount, outstanding_amount,
+         recovery_start_month, recovery_start_year, status, notes, approved_by
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$4,$8,$9,'active',$10,$11) RETURNING *`,
+      [req.companyId, employee_id, ref, amt, approval_date, recovery_schedule, instAmt, Number(recovery_start_month), Number(recovery_start_year), notes, req.user.id],
+    );
+    await writePayrollAudit({
+      companyId: req.companyId, userId: req.user.id,
+      action: 'advance_created', entityType: 'salary_advance', entityId: result.rows[0].id,
+      newValues: result.rows[0], ...getRequestMeta(req),
+    });
+    res.status(201).json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.put('/advances/:id', authenticate, authorize(...ROLE_GROUPS.PAYROLL_OPERATORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const { action, installment_amount, notes } = req.body;
+  try {
+    const cur = await query('SELECT * FROM salary_advances WHERE id = $1 AND company_id = $2', [req.params.id, req.companyId]);
+    if (!cur.rows.length) return res.status(404).json({ message: 'Salary advance not found' });
+    const adv = cur.rows[0];
+    let nextStatus = adv.status;
+    let nextOutstanding = Number(adv.outstanding_amount);
+    if (action === 'pause') nextStatus = 'paused';
+    else if (action === 'resume') nextStatus = nextOutstanding > 0 ? 'active' : 'recovered';
+    else if (action === 'cancel') nextStatus = 'cancelled';
+    else if (action === 'mark_recovered') { nextOutstanding = 0; nextStatus = 'recovered'; }
+
+    const updated = await query(
+      `UPDATE salary_advances
+       SET status = $1, outstanding_amount = $2, installment_amount = COALESCE($3, installment_amount),
+           notes = COALESCE($4, notes), updated_at = now()
+       WHERE id = $5 AND company_id = $6 RETURNING *`,
+      [nextStatus, nextOutstanding, installment_amount ?? null, notes ?? null, req.params.id, req.companyId],
+    );
+    res.json(updated.rows[0]);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// STATUTORY SETTINGS & EMPLOYEE TAX DECLARATIONS (Phase 9)
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.get('/statutory-settings', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const result = await query('SELECT * FROM company_statutory_settings WHERE company_id = $1', [req.companyId]);
+    const row = result.rows[0] || {
+      company_id: req.companyId,
+      pf_enabled: false, pf_employee_rate: 12, pf_employer_rate: 12, pf_wage_ceiling: 15000, pf_cap_at_ceiling: true, pf_salary_basis: 'basic', pf_effective_from: '2024-04-01',
+      esi_enabled: false, esi_employee_rate: 0.75, esi_employer_rate: 3.25, esi_wage_threshold: 21000, esi_salary_basis: 'gross', esi_effective_from: '2024-04-01',
+      pt_enabled: false, pt_state: 'Maharashtra', pt_slabs: STATE_PT_SLABS.Maharashtra, pt_effective_from: '2024-04-01',
+      tds_enabled: false, tds_default_regime: 'new', tds_standard_deduction_new: 75000, tds_standard_deduction_old: 50000, tds_cess_rate: 4, tds_effective_from: '2024-04-01',
+    };
+    res.json({ ...row, state_presets: STATE_PT_SLABS });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.put('/statutory-settings', authenticate, authorize(...ROLE_GROUPS.ALL_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const errMsg = validateStatutoryConfig(req.body);
+  if (errMsg) return res.status(400).json({ message: errMsg });
+
+  const s = req.body;
+  try {
+    const result = await query(
+      `INSERT INTO company_statutory_settings (
+         company_id, pf_enabled, pf_employee_rate, pf_employer_rate, pf_wage_ceiling, pf_cap_at_ceiling, pf_salary_basis, pf_effective_from,
+         esi_enabled, esi_employee_rate, esi_employer_rate, esi_wage_threshold, esi_salary_basis, esi_effective_from,
+         pt_enabled, pt_state, pt_slabs, pt_effective_from,
+         tds_enabled, tds_default_regime, tds_standard_deduction_new, tds_standard_deduction_old, tds_cess_rate, tds_effective_from,
+         updated_by, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,now())
+       ON CONFLICT (company_id) DO UPDATE SET
+         pf_enabled = EXCLUDED.pf_enabled, pf_employee_rate = EXCLUDED.pf_employee_rate, pf_employer_rate = EXCLUDED.pf_employer_rate,
+         pf_wage_ceiling = EXCLUDED.pf_wage_ceiling, pf_cap_at_ceiling = EXCLUDED.pf_cap_at_ceiling, pf_salary_basis = EXCLUDED.pf_salary_basis, pf_effective_from = EXCLUDED.pf_effective_from,
+         esi_enabled = EXCLUDED.esi_enabled, esi_employee_rate = EXCLUDED.esi_employee_rate, esi_employer_rate = EXCLUDED.esi_employer_rate,
+         esi_wage_threshold = EXCLUDED.esi_wage_threshold, esi_salary_basis = EXCLUDED.esi_salary_basis, esi_effective_from = EXCLUDED.esi_effective_from,
+         pt_enabled = EXCLUDED.pt_enabled, pt_state = EXCLUDED.pt_state, pt_slabs = EXCLUDED.pt_slabs, pt_effective_from = EXCLUDED.pt_effective_from,
+         tds_enabled = EXCLUDED.tds_enabled, tds_default_regime = EXCLUDED.tds_default_regime,
+         tds_standard_deduction_new = EXCLUDED.tds_standard_deduction_new, tds_standard_deduction_old = EXCLUDED.tds_standard_deduction_old,
+         tds_cess_rate = EXCLUDED.tds_cess_rate, tds_effective_from = EXCLUDED.tds_effective_from,
+         updated_by = EXCLUDED.updated_by, updated_at = now()
+       RETURNING *`,
+      [
+        req.companyId,
+        Boolean(s.pf_enabled), Number(s.pf_employee_rate ?? 12), Number(s.pf_employer_rate ?? 12), Number(s.pf_wage_ceiling ?? 15000), s.pf_cap_at_ceiling !== false, s.pf_salary_basis || 'basic', s.pf_effective_from || '2024-04-01',
+        Boolean(s.esi_enabled), Number(s.esi_employee_rate ?? 0.75), Number(s.esi_employer_rate ?? 3.25), Number(s.esi_wage_threshold ?? 21000), s.esi_salary_basis || 'gross', s.esi_effective_from || '2024-04-01',
+        Boolean(s.pt_enabled), s.pt_state || 'Maharashtra', JSON.stringify(s.pt_slabs || STATE_PT_SLABS[s.pt_state] || []), s.pt_effective_from || '2024-04-01',
+        Boolean(s.tds_enabled), s.tds_default_regime || 'new', Number(s.tds_standard_deduction_new ?? 75000), Number(s.tds_standard_deduction_old ?? 50000), Number(s.tds_cess_rate ?? 4), s.tds_effective_from || '2024-04-01',
+        req.user.id,
+      ],
+    );
+    await writePayrollAudit({
+      companyId: req.companyId, userId: req.user.id,
+      action: 'statutory_settings_updated', entityType: 'company_statutory_settings',
+      newValues: result.rows[0], ...getRequestMeta(req),
+    });
+    res.json({ ...result.rows[0], state_presets: STATE_PT_SLABS });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.get('/tax-declarations', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const result = await query(
+      `SELECT td.*, e.first_name, e.last_name, e.employee_code
+       FROM employee_tax_declarations td
+       JOIN employees e ON td.employee_id = e.id
+       WHERE td.company_id = $1
+       ORDER BY td.financial_year DESC, e.first_name ASC`,
+      [req.companyId],
+    );
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.post('/tax-declarations', authenticate, authorize(...ROLE_GROUPS.PAYROLL_OPERATORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const {
+    employee_id, financial_year = '2026-27', tax_regime = 'new',
+    section_80c = 0, section_80d = 0, hra_exemption = 0,
+    other_exemptions = 0, previous_employer_income = 0, previous_tds_paid = 0, is_verified = false,
+  } = req.body;
+  if (!employee_id || !financial_year) return res.status(400).json({ message: 'employee_id and financial_year are required' });
+
+  try {
+    const result = await query(
+      `INSERT INTO employee_tax_declarations (
+         company_id, employee_id, financial_year, tax_regime,
+         section_80c, section_80d, hra_exemption, other_exemptions,
+         previous_employer_income, previous_tds_paid, is_verified, updated_by, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())
+       ON CONFLICT (employee_id, financial_year) DO UPDATE SET
+         tax_regime = EXCLUDED.tax_regime, section_80c = EXCLUDED.section_80c, section_80d = EXCLUDED.section_80d,
+         hra_exemption = EXCLUDED.hra_exemption, other_exemptions = EXCLUDED.other_exemptions,
+         previous_employer_income = EXCLUDED.previous_employer_income, previous_tds_paid = EXCLUDED.previous_tds_paid,
+         is_verified = EXCLUDED.is_verified, updated_by = EXCLUDED.updated_by, updated_at = now()
+       RETURNING *`,
+      [
+        req.companyId, employee_id, financial_year, tax_regime,
+        Number(section_80c || 0), Number(section_80d || 0), Number(hra_exemption || 0),
+        Number(other_exemptions || 0), Number(previous_employer_income || 0), Number(previous_tds_paid || 0),
+        Boolean(is_verified), req.user.id,
+      ],
+    );
+    res.status(201).json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PAYROLL PREVIEW & WHAT-IF DEDUCTION SIMULATOR (Phase 11 — Non-Mutating!)
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/preview-simulation', authenticate, authorize(...ROLE_GROUPS.PAYROLL_VIEWERS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const {
+    cycle_month, cycle_year, employee_id, department_id,
+    policy_overrides = null,
+  } = req.body;
+
+  const month = Number(cycle_month || new Date().getMonth() + 1);
+  const year = Number(cycle_year || new Date().getFullYear());
+  const periodStart = `${year}-${String(month).padStart(2, '0')}-01`;
+  const lastDay = new Date(year, month, 0).getDate();
+  const periodEnd = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+
+  try {
+    const params = [req.companyId];
+    let filterSql = '';
+    if (employee_id) {
+      params.push(Number(employee_id));
+      filterSql += ` AND e.id = $${params.length}`;
+    }
+    if (department_id) {
+      params.push(Number(department_id));
+      filterSql += ` AND e.department_id = $${params.length}`;
+    }
+
+    const empRes = await query(
+      `SELECT e.id, e.first_name, e.last_name, e.employee_code, d.name AS department_name
+       FROM employees e
+       LEFT JOIN departments d ON e.department_id = d.id
+       WHERE e.company_id = $1 AND e.status = 'active' AND e.deleted_at IS NULL
+         ${filterSql}
+       ORDER BY e.first_name ASC
+       LIMIT 100`,
+      params,
+    );
+
+    const previews = [];
+    for (const emp of empRes.rows) {
+      const baseline = await calculateEmployeePayroll({
+        employeeId: emp.id,
+        companyId: req.companyId,
+        periodStart,
+        periodEnd,
+      });
+      if (!baseline.success) continue;
+
+      let simulated = baseline;
+      if (policy_overrides && Object.keys(policy_overrides).length > 0) {
+        simulated = await calculateEmployeePayroll({
+          employeeId: emp.id,
+          companyId: req.companyId,
+          periodStart,
+          periodEnd,
+          simulationOverrides: policy_overrides,
+        });
+      }
+
+      previews.push({
+        employee_id: emp.id,
+        employee_name: `${emp.first_name} ${emp.last_name}`,
+        employee_code: emp.employee_code,
+        department_name: emp.department_name || 'General',
+        baseline: {
+          total_earnings: baseline.total_earnings,
+          total_deductions: baseline.total_deductions,
+          net_salary: baseline.net_salary,
+          deductions_snapshot: baseline.deductions_snapshot,
+          employer_contributions_snapshot: baseline.employer_contributions_snapshot,
+          reconciliation_snapshot: baseline.reconciliation_snapshot,
+          earnings_snapshot: baseline.earnings_snapshot,
+        },
+        simulated: {
+          total_earnings: simulated.total_earnings,
+          total_deductions: simulated.total_deductions,
+          net_salary: simulated.net_salary,
+          deductions_snapshot: simulated.deductions_snapshot,
+          employer_contributions_snapshot: simulated.employer_contributions_snapshot,
+          reconciliation_snapshot: simulated.reconciliation_snapshot,
+          earnings_snapshot: simulated.earnings_snapshot,
+        },
+        net_delta: roundMoney(simulated.net_salary - baseline.net_salary),
+        deduction_delta: roundMoney(simulated.total_deductions - baseline.total_deductions),
+      });
+    }
+
+    res.json({
+      period_start: periodStart,
+      period_end: periodEnd,
+      cycle_month: month,
+      cycle_year: year,
+      count: previews.length,
+      previews,
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

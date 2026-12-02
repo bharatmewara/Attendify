@@ -33,6 +33,9 @@ import {
 import {
   Close,
   Visibility,
+  VisibilityOff,
+  ContentCopy,
+  VpnKey,
   Download,
   InsertDriveFile,
   Replay,
@@ -94,7 +97,7 @@ const resolveGstFields = (row) => {
 };
 
 // Row-level action menu
-function RowActions({ row, onView, onRefund, onDelete }) {
+function RowActions({ row, onView, onRefund, onDelete, onEditCredentials }) {
   const [anchor, setAnchor] = useState(null);
   const open = Boolean(anchor);
 
@@ -115,6 +118,10 @@ function RowActions({ row, onView, onRefund, onDelete }) {
         <MenuItem onClick={() => onView(row)}>
           <ListItemIcon><Visibility fontSize="small" /></ListItemIcon>
           View Details
+        </MenuItem>
+        <MenuItem onClick={() => onEditCredentials(row)}>
+          <ListItemIcon><VpnKey fontSize="small" /></ListItemIcon>
+          Edit Credentials
         </MenuItem>
         {row.last_kyc_path && (
           <MenuItem onClick={() => window.open(toScreenshotUrl(row.last_kyc_path), '_blank')}>
@@ -243,6 +250,45 @@ export default function ClientsManagement() {
   const [refundTarget,      setRefundTarget]      = useState(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteTarget,      setDeleteTarget]      = useState(null);
+  const [credentialsDialog, setCredentialsDialog] = useState({ open: false, client: null, username: '', password: '' });
+  const [visiblePasswords, setVisiblePasswords] = useState({});
+
+  const togglePasswordVisibility = (key) => {
+    setVisiblePasswords((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const copyToClipboard = (text, label) => {
+    if (!text) return;
+    navigator.clipboard.writeText(text);
+    setMessage({ type: 'success', text: `${label} copied to clipboard!` });
+  };
+
+  const handleEditCredentials = (row) => {
+    setCredentialsDialog({
+      open: true,
+      client: row,
+      username: row.client_panel_username || row.client_username || '',
+      password: row.client_panel_password || '',
+    });
+  };
+
+  const saveCredentials = async () => {
+    if (!credentialsDialog.client?.client_key) return;
+    try {
+      await apiRequest(`/incentives/clients/${credentialsDialog.client.client_key}/credentials`, {
+        method: 'PUT',
+        body: {
+          username: credentialsDialog.username,
+          password: credentialsDialog.password,
+        },
+      });
+      setMessage({ type: 'success', text: `Credentials updated for ${credentialsDialog.client.client_name}.` });
+      setCredentialsDialog({ open: false, client: null, username: '', password: '' });
+      loadClients();
+    } catch (error) {
+      setMessage({ type: 'error', text: error.message });
+    }
+  };
 
   const loadClients = async (q = clientQuery, from = dateFrom, to = dateTo, repeat = repeatOnly) => {
     try {
@@ -305,6 +351,8 @@ export default function ClientsManagement() {
       { label: 'Mobile no',               value: 'client_mobile_1' },
       { label: 'Mobile no 2',             value: 'client_mobile_2' },
       { label: 'Email',                   value: 'client_email' },
+      { label: 'Username',                value: (r) => r.client_panel_username || r.client_username || '' },
+      { label: 'Password',                value: (r) => r.client_panel_password || '' },
       { label: 'Is Repeat Client',        value: (r) => r.is_repeat_client ? 'Yes' : 'No' },
       { label: 'Total Purchases',         value: (r) => r.total_purchases || r.submissions_count || 1 },
       { label: 'Repeat Interval (days)',  value: (r) => r.repeat_interval_days != null ? r.repeat_interval_days : '—' },
@@ -471,6 +519,8 @@ export default function ClientsManagement() {
                       Client Name
                     </TableCell>
                     <TableCell sx={{ minWidth: 190 }}>Contact (Mobile & Email)</TableCell>
+                    <TableCell sx={{ minWidth: 140 }}>Username</TableCell>
+                    <TableCell sx={{ minWidth: 150 }}>Password</TableCell>
                     <TableCell sx={{ minWidth: 130 }}>Handled By</TableCell>
                     <TableCell sx={{ minWidth: 120 }}>Client Status</TableCell>
                     <TableCell align="center" sx={{ minWidth: 80 }}>Purchases</TableCell>
@@ -503,6 +553,43 @@ export default function ClientsManagement() {
                             {row.client_email ? (
                               <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{row.client_email}</Typography>
                             ) : null}
+                          </TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                            {row.client_panel_username || row.client_username ? (
+                              <Stack direction="row" spacing={0.5} alignItems="center">
+                                <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                                  {row.client_panel_username || row.client_username}
+                                </Typography>
+                                <Tooltip title="Copy username">
+                                  <IconButton size="small" onClick={() => copyToClipboard(row.client_panel_username || row.client_username, 'Username')}>
+                                    <ContentCopy sx={{ fontSize: 13 }} />
+                                  </IconButton>
+                                </Tooltip>
+                              </Stack>
+                            ) : (
+                              <Typography variant="caption" color="text.secondary">—</Typography>
+                            )}
+                          </TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                            {row.client_panel_password ? (
+                              <Stack direction="row" spacing={0.5} alignItems="center">
+                                <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                                  {visiblePasswords[row.client_key] ? row.client_panel_password : '••••••••'}
+                                </Typography>
+                                <Tooltip title={visiblePasswords[row.client_key] ? 'Hide password' : 'Show password'}>
+                                  <IconButton size="small" onClick={() => togglePasswordVisibility(row.client_key)}>
+                                    {visiblePasswords[row.client_key] ? <VisibilityOff sx={{ fontSize: 15 }} /> : <Visibility sx={{ fontSize: 15 }} />}
+                                  </IconButton>
+                                </Tooltip>
+                                <Tooltip title="Copy password">
+                                  <IconButton size="small" onClick={() => copyToClipboard(row.client_panel_password, 'Password')}>
+                                    <ContentCopy sx={{ fontSize: 13 }} />
+                                  </IconButton>
+                                </Tooltip>
+                              </Stack>
+                            ) : (
+                              <Typography variant="caption" color="text.secondary">—</Typography>
+                            )}
                           </TableCell>
                           <TableCell sx={{ whiteSpace: 'nowrap' }}>
                             {row.first_name ? `${row.first_name} ${row.last_name}` : 'N/A'}
@@ -552,13 +639,14 @@ export default function ClientsManagement() {
                               onView={openClient}
                               onRefund={handleInitiateRefund}
                               onDelete={handleDeleteClient}
+                              onEditCredentials={handleEditCredentials}
                             />
                           </TableCell>
                         </TableRow>
 
                         {/* Collapsible Hierarchical Order History */}
                         <TableRow key={`${row.client_key}-details`}>
-                          <TableCell colSpan={12} sx={{ p: 0, bgcolor: '#F8FAFC' }}>
+                          <TableCell colSpan={14} sx={{ p: 0, bgcolor: '#F8FAFC' }}>
                             <Collapse in={isExpanded} timeout="auto" unmountOnExit>
                               <Box
                                 sx={{
@@ -601,13 +689,15 @@ export default function ClientsManagement() {
                                 </Stack>
 
                                 <TopScrollTableContainer sx={{ borderRadius: 1.5 }}>
-                                  <Table size="small" sx={{ minWidth: 1250 }}>
+                                  <Table size="small" sx={{ minWidth: 1450 }}>
                                     <TableHead sx={{ bgcolor: '#F1F5F9' }}>
                                       <TableRow sx={{ '& th': { fontWeight: 700, fontSize: '0.72rem', whiteSpace: 'nowrap' } }}>
                                         <TableCell sx={{ minWidth: 110 }}>Order Ref</TableCell>
                                         <TableCell sx={{ minWidth: 95 }}>Date</TableCell>
                                         <TableCell sx={{ minWidth: 140 }}>Product</TableCell>
                                         <TableCell sx={{ minWidth: 90 }}>Package</TableCell>
+                                        <TableCell sx={{ minWidth: 110 }}>Username</TableCell>
+                                        <TableCell sx={{ minWidth: 120 }}>Password</TableCell>
                                         <TableCell align="right" sx={{ minWidth: 80 }}>SMS Qty</TableCell>
                                         <TableCell align="right" sx={{ minWidth: 70 }}>Rate</TableCell>
                                         <TableCell align="right" sx={{ minWidth: 90 }}>Net Price</TableCell>
@@ -631,6 +721,22 @@ export default function ClientsManagement() {
                                           <TableCell sx={{ fontWeight: 600 }}>{order.product_name}</TableCell>
                                           <TableCell>
                                             <Chip size="small" label={order.package_type} variant="outlined" sx={{ textTransform: 'capitalize' }} />
+                                          </TableCell>
+                                          <TableCell sx={{ fontFamily: 'monospace' }}>
+                                            {order.client_panel_username || order.client_username || '—'}
+                                          </TableCell>
+                                          <TableCell sx={{ fontFamily: 'monospace' }}>
+                                            {order.client_panel_password ? (
+                                              <Stack direction="row" spacing={0.5} alignItems="center">
+                                                <span>{visiblePasswords[`order-${order.id}`] ? order.client_panel_password : '••••••••'}</span>
+                                                <IconButton size="small" onClick={() => togglePasswordVisibility(`order-${order.id}`)}>
+                                                  {visiblePasswords[`order-${order.id}`] ? <VisibilityOff sx={{ fontSize: 13 }} /> : <Visibility sx={{ fontSize: 13 }} />}
+                                                </IconButton>
+                                                <IconButton size="small" onClick={() => copyToClipboard(order.client_panel_password, 'Password')}>
+                                                  <ContentCopy sx={{ fontSize: 13 }} />
+                                                </IconButton>
+                                              </Stack>
+                                            ) : '—'}
                                           </TableCell>
                                           <TableCell align="right">{order.sms_quantity ?? '—'}</TableCell>
                                           <TableCell align="right">{order.rate != null ? order.rate : '—'}</TableCell>
@@ -724,6 +830,8 @@ export default function ClientsManagement() {
                     <Typography><strong>Mobile 2:</strong> {selectedClient.client_mobile_2 || 'N/A'}</Typography>
                     <Typography><strong>Email:</strong> {selectedClient.client_email || 'N/A'}</Typography>
                     <Typography><strong>Location:</strong> {selectedClient.last_location || 'N/A'}</Typography>
+                    <Typography><strong>Username:</strong> {selectedClient.client_panel_username || selectedClient.client_username || 'N/A'}</Typography>
+                    <Typography><strong>Password:</strong> {selectedClient.client_panel_password || 'N/A'}</Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={6}>
@@ -809,6 +917,46 @@ export default function ClientsManagement() {
         <DialogActions>
           <Button onClick={() => { setDeleteConfirmOpen(false); setDeleteTarget(null); }}>Cancel</Button>
           <Button variant="contained" color="error" onClick={confirmDelete}>Delete Client</Button>
+        </DialogActions>
+      </Dialog>
+      {/* Edit Credentials Dialog */}
+      <Dialog
+        open={credentialsDialog.open}
+        onClose={() => setCredentialsDialog({ open: false, client: null, username: '', password: '' })}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 700 }}>
+          Edit Client Credentials
+        </DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2, mt: 0.5 }}>
+            Update login credentials for <strong>{credentialsDialog.client?.client_name}</strong>.
+          </Typography>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField
+              fullWidth
+              size="small"
+              label="Username / Panel Username"
+              value={credentialsDialog.username}
+              onChange={(e) => setCredentialsDialog((prev) => ({ ...prev, username: e.target.value }))}
+            />
+            <TextField
+              fullWidth
+              size="small"
+              label="Password"
+              value={credentialsDialog.password}
+              onChange={(e) => setCredentialsDialog((prev) => ({ ...prev, password: e.target.value }))}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCredentialsDialog({ open: false, client: null, username: '', password: '' })}>
+            Cancel
+          </Button>
+          <Button variant="contained" onClick={saveCredentials}>
+            Save Credentials
+          </Button>
         </DialogActions>
       </Dialog>
     </Box>

@@ -10,5 +10,5 @@ import { autoMarkAbsentService } from '../services/attendanceCalculationService.
  * @param {string} endDate - End date (YYYY-MM-DD)
  */
 export const autoMarkAbsent = async (companyId, employeeId, startDate, endDate) => {
-  return await autoMarkAbsentService(companyId, employeeId, startDate, endDate);
+  return await autoMarkAbsentService({ companyId, employeeId, startDate, endDate });
 };

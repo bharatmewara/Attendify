@@ -20,7 +20,25 @@ import { fileURLToPath } from 'url';
 import { pool } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MIGRATIONS_DIR = path.join(__dirname, '..', 'migrations');
+
+export function getMigrationsDir() {
+  const candidates = [
+    path.join(__dirname, '..', 'migrations'),
+    path.join(__dirname, 'migrations'),
+    path.resolve(process.cwd(), 'backend', 'migrations'),
+    path.resolve(process.cwd(), 'migrations'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  const fallback = path.join(__dirname, '..', 'migrations');
+  try {
+    fs.mkdirSync(fallback, { recursive: true });
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
 
 // ─── Colours for console output ──────────────────────────────────────────────
 const C = {
@@ -64,13 +82,13 @@ async function getAppliedMigrations(client) {
 
 // ─── Discover migration files on disk ────────────────────────────────────────
 function discoverMigrationFiles() {
-  if (!fs.existsSync(MIGRATIONS_DIR)) {
-    log.warn(`Migrations directory not found: ${MIGRATIONS_DIR}`);
+  const dir = getMigrationsDir();
+  if (!fs.existsSync(dir)) {
     return [];
   }
 
   return fs
-    .readdirSync(MIGRATIONS_DIR)
+    .readdirSync(dir)
     .filter((f) => f.endsWith('.sql') && /^\d{4}_/.test(f))
     .sort(); // lexicographic = numeric order for zero-padded names
 }
@@ -86,7 +104,12 @@ function checksum(content) {
 
 // ─── Apply a single migration file ───────────────────────────────────────────
 async function applyMigration(client, filename) {
-  const filePath = path.join(MIGRATIONS_DIR, filename);
+  const dir = getMigrationsDir();
+  const filePath = path.join(dir, filename);
+  if (!fs.existsSync(filePath)) {
+    log.warn(`Migration file not found on disk, skipping: ${filename}`);
+    return;
+  }
   const sql = fs.readFileSync(filePath, 'utf8');
   const cs = checksum(sql);
   const start = Date.now();
@@ -133,7 +156,7 @@ export async function runMigrations() {
     const files = discoverMigrationFiles();
 
     if (files.length === 0) {
-      log.warn('No migration files found in /migrations directory.');
+      log.info('No migration files found to apply. Database schema is ready.');
       return;
     }
 

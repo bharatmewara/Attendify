@@ -13,7 +13,6 @@ import {
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { apiRequest } from '../../../lib/api';
-import { useAuth } from '../../../context/AuthContext';
 
 const MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
@@ -21,11 +20,15 @@ const currency = (v) =>
   `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 
 const STATUS_CONFIG = {
-  draft:      { label: 'Draft',      color: '#6B7280', bg: '#F3F4F6' },
-  processing: { label: 'Processing', color: '#2563EB', bg: '#EFF6FF' },
-  approved:   { label: 'Approved',   color: '#059669', bg: '#ECFDF5' },
-  paid:       { label: 'Paid',       color: '#0D9488', bg: '#F0FDFA' },
-  cancelled:  { label: 'Cancelled',  color: '#DC2626', bg: '#FEF2F2' },
+  draft:          { label: 'Draft',          color: '#6B7280', bg: '#F3F4F6' },
+  processing:     { label: 'Processing',     color: '#2563EB', bg: '#EFF6FF' },
+  calculated:     { label: 'Calculated',     color: '#2563EB', bg: '#EFF6FF' },
+  pending_review: { label: 'Pending Review', color: '#D97706', bg: '#FEF3C7' },
+  approved:       { label: 'Approved',       color: '#059669', bg: '#ECFDF5' },
+  published:      { label: 'Published',      color: '#7C3AED', bg: '#F5F3FF' },
+  paid:           { label: 'Paid',           color: '#0D9488', bg: '#F0FDFA' },
+  reversed:       { label: 'Reversed',       color: '#EA580C', bg: '#FFF7ED' },
+  cancelled:      { label: 'Cancelled',      color: '#DC2626', bg: '#FEF2F2' },
 };
 
 function StatusBadge({ status }) {
@@ -73,7 +76,6 @@ function KpiCard({ label, value, icon, color, loading, sublabel }) {
 }
 
 export default function PayrollDashboard() {
-  const { user } = useAuth();
   const navigate = useNavigate();
   const [cycles, setCycles] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -204,6 +206,8 @@ export default function PayrollDashboard() {
       <Grid container spacing={3} sx={{ mb: 4 }}>
         {[
           { label: 'Salary Components', desc: 'Define earnings & deductions', icon: <PieChart />, path: '/app/payroll/components', color: '#6366F1' },
+          { label: 'Deduction Management', desc: 'Configure deduction rules, LWP, loans & statutory', icon: <PieChart />, path: '/app/payroll/deductions', color: '#DC2626' },
+          { label: 'Preview & Simulator', desc: 'What-if deduction preview & reconciliation', icon: <TrendingUp />, path: '/app/payroll/simulator', color: '#7C3AED' },
           { label: 'Salary Structures', desc: 'Build reusable templates', icon: <TrendingUp />, path: '/app/payroll/templates', color: '#0D9488' },
           { label: 'Employee Assignment', desc: 'Assign templates to staff', icon: <Groups />, path: '/app/payroll/assignments', color: '#F59E0B' },
           { label: 'Payroll Settings', desc: 'Cycle & payout configuration', icon: <Schedule />, path: '/app/payroll/settings', color: '#3B82F6' },

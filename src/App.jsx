@@ -37,6 +37,8 @@ import AdminSettings from './pages/SuperAdmin/AdminSettings';
 // ── NEW Payroll Pages ──────────────────────────────────────────
 import PayrollDashboard    from './pages/CompanyAdmin/payroll/PayrollDashboard';
 import PayrollSettings     from './pages/CompanyAdmin/payroll/PayrollSettings';
+import DeductionManagement from './pages/CompanyAdmin/payroll/DeductionManagement';
+import PayrollSimulator    from './pages/CompanyAdmin/payroll/PayrollSimulator';
 import SalaryComponents    from './pages/CompanyAdmin/payroll/SalaryComponents';
 import SalaryStructures    from './pages/CompanyAdmin/payroll/SalaryStructures';
 import SalaryAssignment    from './pages/CompanyAdmin/payroll/SalaryAssignment';
@@ -114,6 +116,8 @@ function App() {
               {/* ── Payroll Routes ─────────────────────────────── */}
               <Route path="payroll" element={<PayrollRouter />} />
               <Route path="payroll/settings"    element={<PayrollSettings />} />
+              <Route path="payroll/deductions"  element={<DeductionManagement />} />
+              <Route path="payroll/simulator"   element={<PayrollSimulator />} />
               <Route path="payroll/components"  element={<SalaryComponents />} />
               <Route path="payroll/templates"   element={<SalaryStructures />} />
               <Route path="payroll/assignments" element={<SalaryAssignment />} />

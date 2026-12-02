@@ -366,24 +366,40 @@ export default function PayrollSettings() {
           </Box>
         </Grid>
 
-        {/* Info Panel */}
+        {/* Info & Deduction Control Shortcuts Panel */}
         <Grid size={{ xs: 12, md: 4 }}>
+          <Card sx={{ borderRadius: 3, mb: 3, border: '1px solid #C7D2FE', bgcolor: '#EEF2FF' }}>
+            <CardContent sx={{ p: 3 }}>
+              <Typography variant="h6" fontWeight={700} sx={{ mb: 1, color: '#3730A3' }}>
+                Deduction Management & Simulator
+              </Typography>
+              <Typography variant="body2" color="text.secondary" paragraph>
+                Manage LWP formula divisors, Half-Day %, Late/Early ladders, Loans, Salary Advances, and Indian Statutory (PF, ESI, PT, TDS) rules.
+              </Typography>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <Button variant="contained" href="/app/payroll/deductions" sx={{ fontWeight: 700 }}>
+                  Open Deduction Management
+                </Button>
+                <Button variant="outlined" href="/app/payroll/simulator" sx={{ fontWeight: 700 }}>
+                  Open Preview & What-If Simulator
+                </Button>
+              </Box>
+            </CardContent>
+          </Card>
+
           <Card sx={{ borderRadius: 3, bgcolor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
             <CardContent sx={{ p: 3 }}>
               <Typography variant="h6" fontWeight={700} sx={{ mb: 2, color: '#065F46' }}>
-                How Proration Works
+                Centralized Deduction Rules
               </Typography>
               <Typography variant="body2" color="text.secondary" paragraph>
-                <strong>Daily Rate</strong> = Gross Salary ÷ Working Days
+                <strong>LWP &amp; Attendance Rate</strong> = Selected Salary Basis ÷ Selected Divisor (Calendar / 30 / Working Days / Custom)
               </Typography>
               <Typography variant="body2" color="text.secondary" paragraph>
-                <strong>Earned Amount</strong> = Daily Rate × (Present Days + Paid Leave Days)
-              </Typography>
-              <Typography variant="body2" color="text.secondary" paragraph>
-                <strong>Leave Deduction</strong> = Daily Rate × Unpaid Leave Days
+                <strong>Zero Double Deductions:</strong> Each attendance/LWP date is reconciled once so Half-Day, Absent, and LWP never stack on the same event.
               </Typography>
               <Alert severity="info" sx={{ mt: 2, borderRadius: 2 }}>
-                Changes apply to new payroll cycles only. Approved payroll is always frozen.
+                Policy edits apply only to future or draft cycles. Approved payroll snapshots remain locked.
               </Alert>
             </CardContent>
           </Card>

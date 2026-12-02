@@ -109,7 +109,7 @@ export default function EmployeePerformanceDashboard() {
                 <Chip label={`Clients: ${Number(summary?.clients_total || 0)}`} />
                 <Chip label={`New: ${Number(summary?.new_count || 0)}`} />
                 <Chip label={`Renew: ${Number(summary?.renew_count || 0)}`} />
-                <Chip color="primary" label={`Sales (Contribution): ₹${salesTotal.toLocaleString()}`} />
+                <Chip color="primary" label={`Target: ${target ? `₹${target.toLocaleString()}` : 'Not set'}${progressPct !== null ? ` (${progressPct}%)` : ''}`} />
                 <Chip variant="outlined" color="primary" label={`Gross Volume: ₹${Number(summary?.transaction_amount_total || summary?.sales_gross_total || 0).toLocaleString()}`} />
                 <Chip color="success" label={`Incentives: ₹${Number(summary?.incentives_total || 0).toFixed(2)}`} />
                 <Chip variant="outlined" label={`SMS: ${Number(summary?.sms_total || 0).toLocaleString()}`} />
@@ -147,7 +147,6 @@ export default function EmployeePerformanceDashboard() {
                     <TableCell>Payment</TableCell>
                     <TableCell align="right">Gross Price (₹)</TableCell>
                     <TableCell align="center">Rule %</TableCell>
-                    <TableCell align="right">Sales Contribution (₹)</TableCell>
                     <TableCell align="right">Incentive (₹)</TableCell>
                     <TableCell>Date</TableCell>
                   </TableRow>
@@ -168,9 +167,6 @@ export default function EmployeePerformanceDashboard() {
                           variant="outlined"
                         />
                       </TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, color: 'primary.main' }}>
-                        ₹{Number(row.sales_contribution !== undefined ? row.sales_contribution : row.price || 0).toLocaleString()}
-                      </TableCell>
                       <TableCell align="right" sx={{ fontWeight: 600, color: 'success.main' }}>
                         ₹{Number(row.incentive_amount || 0).toFixed(2)}
                       </TableCell>
@@ -179,7 +175,7 @@ export default function EmployeePerformanceDashboard() {
                   ))}
                   {(data?.details || []).length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={9}>
+                      <TableCell colSpan={8}>
                         <Typography variant="body2" color="text.secondary">No approved sales found for this month.</Typography>
                       </TableCell>
                     </TableRow>

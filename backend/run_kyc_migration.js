@@ -1,12 +1,18 @@
-const { Pool } = require('pg');
-const fs = require('fs');
-const path = require('path');
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { pool } from './src/db.js';
 
-const pool = new Pool(require('./src/config.js').db);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 async function runMigration() {
   try {
-    const sqlPath = path.join(__dirname, 'sql/add_kyc_path.sql');
+    const sqlPath = path.join(__dirname, 'sql', 'add_kyc_path.sql');
+    if (!fs.existsSync(sqlPath)) {
+      console.log('KYC migration file already applied or not present, skipping.');
+      await pool.end();
+      return;
+    }
     const sql = fs.readFileSync(sqlPath, 'utf8');
     
     const client = await pool.connect();
@@ -26,4 +32,3 @@ async function runMigration() {
 }
 
 runMigration();
-

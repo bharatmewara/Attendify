@@ -357,9 +357,9 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
   const attendanceSnapshot = data.attendance_snapshot || {};
   const workingDaysNum = data.working_days != null ? Number(data.working_days) : 26;
   const daysPresentNum = data.present_days != null ? Number(data.present_days) : 0;
-  const leaveDaysNum = attendanceSnapshot.leave_days != null
-    ? Number(attendanceSnapshot.leave_days)
-    : Number(data.unpaid_leave_days || 0);
+  const leaveDaysNum = data.unpaid_leave_days != null
+    ? Number(data.unpaid_leave_days)
+    : Number(attendanceSnapshot.leave_days || 0);
   const halfDaysNum = attendanceSnapshot.half_days != null
     ? Number(attendanceSnapshot.half_days)
     : 0;
@@ -428,6 +428,7 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
     (c) => c.component_code?.toLowerCase() !== 'half_day' && !c.component_name?.toLowerCase().includes('half day')
   );
   const otherDeductionTotal = otherDeductionComps.reduce((sum, c) => sum + Number(c.amount || 0), 0);
+  const hasDetailedDeductionSnapshot = deductionsSnapshot.some((c) => c.formula);
 
   const computedTotalDeductions = Number(data.total_deductions) > 0
     ? Number(data.total_deductions)
@@ -724,25 +725,31 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
           <SectionHeaderPill icon={DeductionIcon} title="Deductions" />
           <Table size="small" sx={{ borderCollapse: 'collapse', mb: 0.8 }}>
             <TableBody>
-              <DataRow
-                label={
-                  leaveDaysNum > 0 && daysInCycleMonth > 0
-                    ? `Leave Deduction — ${leaveDaysNum} Days (${formatINR(displaySalary)} ÷ ${daysInCycleMonth})`
-                    : 'Leave Deduction'
-                }
-                value={formatINR(displayLeaveDeduction)}
-                isFormula
-              />
-              <DataRow
-                label="Advance / Other Deduction"
-                value={formatINR(otherDeductionTotal)}
-                isFormula
-              />
-              <DataRow
-                label="Half Day Deduction"
-                value={formatINR(displayHalfDayDeduction)}
-                isFormula
-              />
+              {(Array.isArray(data.deduction_ledger) && data.deduction_ledger.length > 0) ? (
+                data.deduction_ledger.map((item, idx) => (
+                  <DataRow
+                    key={`ledger-ded-${idx}`}
+                    label={
+                      <>
+                        {item.deduction_name || item.deduction_code}
+                        {item.formula_text ? (
+                          <Typography component="span" display="block" variant="caption" sx={{ color: '#475569', fontSize: '0.68rem' }}>
+                            {item.formula_text}
+                          </Typography>
+                        ) : null}
+                      </>
+                    }
+                    value={formatINR(item.calculated_amount || 0)}
+                    isFormula
+                  />
+                ))
+              ) : hasDetailedDeductionSnapshot ? deductionsSnapshot.map((item, idx) => (
+                <DataRow key={`deduction-${idx}`} label={<>{item.component_name || item.component_code}{item.formula ? <Typography component="span" display="block" variant="caption" sx={{ color: '#475569', fontSize: '0.68rem' }}>{item.formula}</Typography> : null}</>} value={formatINR(item.amount || 0)} isFormula />
+              )) : <>
+                <DataRow label={leaveDaysNum > 0 && daysInCycleMonth > 0 ? `Leave Deduction — ${leaveDaysNum} Days (${formatINR(displaySalary)} ÷ ${daysInCycleMonth})` : 'Leave Deduction'} value={formatINR(displayLeaveDeduction)} isFormula />
+                <DataRow label="Advance / Other Deduction" value={formatINR(otherDeductionTotal)} isFormula />
+                <DataRow label="Half Day Deduction" value={formatINR(displayHalfDayDeduction)} isFormula />
+              </>}
               {/* Total Deductions summary row */}
               <DataRow label="Total Deductions" value={formatINR(computedTotalDeductions)} highlight isFormula />
             </TableBody>

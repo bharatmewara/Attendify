@@ -1,8 +1,9 @@
 import express from 'express';
 import { query } from '../db.js';
-import { authenticate, authorize, requireCompanyContext, tenantIsolation } from '../middleware/auth.middleware.js';
+import { authenticate, authorize, ROLE_GROUPS, requireCompanyContext, tenantIsolation } from '../middleware/auth.middleware.js';
 import { logAudit } from '../utils/audit.js';
 import { sendEmail } from '../utils/email.js';
+import { STANDARD_LEAVE_TYPES, resolveCompanyLeaveCharge } from '../services/leavePolicyService.js';
 
 const router = express.Router();
 
@@ -44,11 +45,12 @@ const getCompanyAdminEmails = async (companyId) => {
 
 const applyApprovedLeaveEffects = async ({ leave, companyId }) => {
   const currentYear = new Date().getFullYear();
+  const chargedDays = Number(leave.charged_days ?? leave.total_days ?? 0);
   await query(
     `UPDATE leave_balances
-     SET used_days = used_days + $1, remaining_days = remaining_days - $1, updated_at = NOW()
+     SET used_days = used_days + $1, remaining_days = GREATEST(0, remaining_days - $1), updated_at = NOW()
      WHERE employee_id = $2 AND leave_type_id = $3 AND year = $4`,
-    [leave.total_days, leave.employee_id, leave.leave_type_id, currentYear],
+    [chargedDays, leave.employee_id, leave.leave_type_id, currentYear],
   );
 
   const startDate = new Date(leave.start_date);
@@ -105,15 +107,33 @@ router.get('/types', authenticate, tenantIsolation, async (req, res) => {
 });
 
 // Create leave type
-router.post('/types', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
-  const { name, code, days_per_year, carry_forward, max_carry_forward_days, is_paid, requires_document } = req.body;
+router.post('/types', authenticate, authorize(...ROLE_GROUPS.HR_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const {
+    name, code, days_per_year = 0, carry_forward = false, max_carry_forward_days = 0,
+    is_paid = true, requires_document = false,
+    accrual_frequency = 'yearly', max_accumulation = null,
+    encashment_enabled = false, allow_advance_leave = false,
+    allow_backdated_leave = true, sandwich_policy_enabled = false,
+    requires_approval = true,
+  } = req.body;
 
   try {
     const result = await query(
-      `INSERT INTO leave_types (company_id, name, code, days_per_year, carry_forward, max_carry_forward_days, is_paid, requires_document)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO leave_types (
+         company_id, name, code, days_per_year, carry_forward, max_carry_forward_days,
+         is_paid, requires_document, accrual_frequency, max_accumulation,
+         encashment_enabled, allow_advance_leave, allow_backdated_leave,
+         sandwich_policy_enabled, requires_approval
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        RETURNING *`,
-      [req.companyId, name, code, days_per_year, carry_forward, max_carry_forward_days, is_paid, requires_document]
+      [
+        req.companyId, name, code, Number(days_per_year || 0), Boolean(carry_forward), Number(max_carry_forward_days || 0),
+        Boolean(is_paid), Boolean(requires_document), accrual_frequency || 'yearly',
+        max_accumulation === '' || max_accumulation === null ? null : Number(max_accumulation),
+        Boolean(encashment_enabled), Boolean(allow_advance_leave), allow_backdated_leave !== false,
+        Boolean(sandwich_policy_enabled), requires_approval !== false,
+      ]
     );
 
     const leaveType = result.rows[0];
@@ -129,9 +149,51 @@ router.post('/types', authenticate, authorize('company_admin', 'super_admin'), t
   }
 });
 
+// Seed standard leave types (CL, SL, EL, Maternity, Paternity, Bereavement, Marriage, Comp Off, LWP)
+router.post('/types/seed-standard', authenticate, authorize(...ROLE_GROUPS.HR_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  try {
+    const created = [];
+    for (const st of STANDARD_LEAVE_TYPES) {
+      const existing = await query(
+        'SELECT id FROM leave_types WHERE company_id = $1 AND UPPER(code) = UPPER($2) AND is_active = true LIMIT 1',
+        [req.companyId, st.code],
+      );
+      if (existing.rows.length > 0) continue;
+
+      const ins = await query(
+        `INSERT INTO leave_types (
+           company_id, name, code, days_per_year, carry_forward, max_carry_forward_days,
+           is_paid, requires_document, accrual_frequency, max_accumulation, encashment_enabled, sandwich_policy_enabled
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+        [
+          req.companyId, st.name, st.code, st.days_per_year, Boolean(st.carry_forward),
+          st.max_carry_forward_days || 0, st.is_paid, Boolean(st.requires_document),
+          st.accrual_frequency || 'yearly', st.max_accumulation || null,
+          Boolean(st.encashment_enabled), Boolean(st.sandwich_policy_enabled),
+        ],
+      );
+      created.push(ins.rows[0]);
+      await syncLeaveTypeBalancesForEmployees({
+        companyId: req.companyId,
+        leaveTypeId: ins.rows[0].id,
+        daysPerYear: ins.rows[0].days_per_year,
+      });
+    }
+    res.status(201).json({ message: `Seeded ${created.length} standard leave type(s).`, created });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
 // Update leave type
-router.put('/types/:id', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
-  const { name, code, days_per_year, carry_forward, max_carry_forward_days, is_paid, requires_document } = req.body;
+router.put('/types/:id', authenticate, authorize(...ROLE_GROUPS.HR_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
+  const {
+    name, code, days_per_year = 0, carry_forward = false, max_carry_forward_days = 0, is_paid = true, requires_document = false,
+    accrual_frequency = 'yearly', max_accumulation = null,
+    encashment_enabled = false, allow_advance_leave = false,
+    allow_backdated_leave = true, sandwich_policy_enabled = false,
+    requires_approval = true,
+  } = req.body;
 
   try {
     const result = await query(
@@ -143,12 +205,26 @@ router.put('/types/:id', authenticate, authorize('company_admin', 'super_admin')
            max_carry_forward_days = $5,
            is_paid = $6,
            requires_document = $7,
+           accrual_frequency = $8,
+           max_accumulation = $9,
+           encashment_enabled = $10,
+           allow_advance_leave = $11,
+           allow_backdated_leave = $12,
+           sandwich_policy_enabled = $13,
+           requires_approval = $14,
            updated_at = NOW()
-       WHERE id = $8
-         AND company_id = $9
+       WHERE id = $15
+         AND company_id = $16
          AND is_active = true
        RETURNING *`,
-      [name, code, days_per_year, carry_forward, max_carry_forward_days, is_paid, requires_document, req.params.id, req.companyId]
+      [
+        name, code, Number(days_per_year || 0), Boolean(carry_forward), Number(max_carry_forward_days || 0),
+        Boolean(is_paid), Boolean(requires_document), accrual_frequency || 'yearly',
+        max_accumulation === '' || max_accumulation === null ? null : Number(max_accumulation),
+        Boolean(encashment_enabled), Boolean(allow_advance_leave), allow_backdated_leave !== false,
+        Boolean(sandwich_policy_enabled), requires_approval !== false,
+        req.params.id, req.companyId,
+      ]
     );
 
     if (result.rows.length === 0) {
@@ -272,6 +348,34 @@ router.get('/requests', authenticate, tenantIsolation, async (req, res) => {
   }
 });
 
+// Preview leave charge & sandwich days before submitting
+router.post('/requests/preview', authenticate, tenantIsolation, async (req, res) => {
+  const { leave_type_id, start_date, end_date, employee_id } = req.body;
+  try {
+    if (!start_date || !end_date || !leave_type_id) {
+      return res.status(400).json({ message: 'leave_type_id, start_date, and end_date are required' });
+    }
+    let targetEmpId = employee_id;
+    if (!targetEmpId || req.user.role === 'employee') {
+      const empResult = await query('SELECT id FROM employees WHERE user_id = $1', [req.user.id]);
+      targetEmpId = empResult.rows[0]?.id;
+    }
+    const ltRes = await query('SELECT * FROM leave_types WHERE id = $1 AND company_id = $2', [leave_type_id, req.companyId]);
+    if (!ltRes.rows.length) return res.status(404).json({ message: 'Leave type not found' });
+
+    const charge = await resolveCompanyLeaveCharge({
+      companyId: req.companyId,
+      employeeId: targetEmpId,
+      leaveType: ltRes.rows[0],
+      startDate: start_date,
+      endDate: end_date,
+    });
+    res.json({ ...charge, is_paid: ltRes.rows[0].is_paid, sandwich_enabled: Boolean(charge.sandwichDays > 0 || ltRes.rows[0].sandwich_policy_enabled) });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
 // Apply for leave
 router.post('/requests', authenticate, tenantIsolation, async (req, res) => {
   const { leave_type_id, start_date, end_date, reason, document_url } = req.body;
@@ -283,26 +387,46 @@ router.post('/requests', authenticate, tenantIsolation, async (req, res) => {
     }
     const employeeId = empResult.rows[0].id;
 
-    // Calculate total days
-    const totalDays = getLeaveDays(start_date, end_date);
+    const ltRes = await query('SELECT * FROM leave_types WHERE id = $1 AND company_id = $2 AND is_active = true', [leave_type_id, req.companyId]);
+    if (ltRes.rows.length === 0) {
+      return res.status(404).json({ message: 'Leave type not found' });
+    }
+    const leaveType = ltRes.rows[0];
 
-    // Check leave balance
-    const currentYear = new Date().getFullYear();
-    const balanceResult = await query(
-      'SELECT remaining_days FROM leave_balances WHERE employee_id = $1 AND leave_type_id = $2 AND year = $3',
-      [employeeId, leave_type_id, currentYear]
-    );
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (!leaveType.allow_backdated_leave && start_date < todayStr) {
+      return res.status(400).json({ message: `${leaveType.name} does not allow backdated leave applications.` });
+    }
 
-    if (balanceResult.rows.length === 0 || balanceResult.rows[0].remaining_days < totalDays) {
-      return res.status(400).json({ message: 'Insufficient leave balance' });
+    // Calculate leave charge including configurable sandwich rule
+    const charge = await resolveCompanyLeaveCharge({
+      companyId: req.companyId,
+      employeeId,
+      leaveType,
+      startDate: start_date,
+      endDate: end_date,
+    });
+    const totalDays = charge.chargedDays > 0 ? charge.chargedDays : getLeaveDays(start_date, end_date);
+
+    // Check leave balance for PAID leave (LWP / unpaid leave or advance-allowed skips balance block)
+    if (leaveType.is_paid && !leaveType.allow_advance_leave) {
+      const currentYear = new Date().getFullYear();
+      const balanceResult = await query(
+        'SELECT remaining_days FROM leave_balances WHERE employee_id = $1 AND leave_type_id = $2 AND year = $3',
+        [employeeId, leave_type_id, currentYear]
+      );
+
+      if (balanceResult.rows.length === 0 || Number(balanceResult.rows[0].remaining_days) < totalDays) {
+        return res.status(400).json({ message: 'Insufficient leave balance' });
+      }
     }
 
     const result = await query(
       `INSERT INTO leave_requests (
-        employee_id, company_id, leave_type_id, start_date, end_date, total_days, reason, document_url, status
-       ) VALUES ($1::int, $2::int, $3::int, $4::date, $5::date, $6::decimal, $7::text, $8::text, 'pending')
+        employee_id, company_id, leave_type_id, start_date, end_date, total_days, sandwich_days, charged_days, reason, document_url, status
+       ) VALUES ($1::int, $2::int, $3::int, $4::date, $5::date, $6::decimal, $7::decimal, $8::decimal, $9::text, $10::text, 'pending')
        RETURNING *`,
-      [employeeId, req.companyId, leave_type_id, start_date, end_date, totalDays, reason, document_url || null]
+      [employeeId, req.companyId, leave_type_id, start_date, end_date, totalDays, charge.sandwichDays, totalDays, reason, document_url || null]
     );
 
     await logAudit({
@@ -367,25 +491,39 @@ router.post('/requests', authenticate, tenantIsolation, async (req, res) => {
 });
 
 // Apply leave on behalf of employee
-router.post('/requests/admin', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
+router.post('/requests/admin', authenticate, authorize(...ROLE_GROUPS.HR_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
   const { employee_id, leave_type_id, start_date, end_date, reason, document_url, status = 'pending' } = req.body;
 
   try {
-    const totalDays = getLeaveDays(start_date, end_date);
-    const currentYear = new Date().getFullYear();
-    const balanceResult = await query(
-      'SELECT remaining_days FROM leave_balances WHERE employee_id = $1 AND leave_type_id = $2 AND year = $3',
-      [employee_id, leave_type_id, currentYear],
-    );
+    const ltRes = await query('SELECT * FROM leave_types WHERE id = $1 AND company_id = $2', [leave_type_id, req.companyId]);
+    if (ltRes.rows.length === 0) return res.status(404).json({ message: 'Leave type not found' });
+    const leaveType = ltRes.rows[0];
 
-    if (balanceResult.rows.length === 0 || Number(balanceResult.rows[0].remaining_days) < totalDays) {
-      return res.status(400).json({ message: 'Insufficient leave balance' });
+    const charge = await resolveCompanyLeaveCharge({
+      companyId: req.companyId,
+      employeeId: employee_id,
+      leaveType,
+      startDate: start_date,
+      endDate: end_date,
+    });
+    const totalDays = charge.chargedDays > 0 ? charge.chargedDays : getLeaveDays(start_date, end_date);
+
+    if (leaveType.is_paid && !leaveType.allow_advance_leave) {
+      const currentYear = new Date().getFullYear();
+      const balanceResult = await query(
+        'SELECT remaining_days FROM leave_balances WHERE employee_id = $1 AND leave_type_id = $2 AND year = $3',
+        [employee_id, leave_type_id, currentYear],
+      );
+
+      if (balanceResult.rows.length === 0 || Number(balanceResult.rows[0].remaining_days) < totalDays) {
+        return res.status(400).json({ message: 'Insufficient leave balance' });
+      }
     }
 
     const result = await query(
       `INSERT INTO leave_requests (
-        employee_id, company_id, leave_type_id, start_date, end_date, total_days, reason, document_url, status, approved_by, approved_at
-       ) VALUES ($1::int, $2::int, $3::int, $4::date, $5::date, $6::decimal, $7::text, $8::text, $9::text, $10::int, $11::timestamptz)
+        employee_id, company_id, leave_type_id, start_date, end_date, total_days, sandwich_days, charged_days, reason, document_url, status, approved_by, approved_at
+       ) VALUES ($1::int, $2::int, $3::int, $4::date, $5::date, $6::decimal, $7::decimal, $8::decimal, $9::text, $10::text, $11::text, $12::int, $13::timestamptz)
        RETURNING *`,
       [
         employee_id,
@@ -393,6 +531,8 @@ router.post('/requests/admin', authenticate, authorize('company_admin', 'super_a
         leave_type_id,
         start_date,
         end_date,
+        totalDays,
+        charge.sandwichDays,
         totalDays,
         reason,
         document_url || null,

@@ -86,6 +86,10 @@ export const validateIncentiveRulesConfigV1 = (config) => {
       const mode = rule.mode || 'set';
       if (!['set', 'add'].includes(mode)) return { ok: false, message: `Rule mode must be set/add in ${product.name}.` };
 
+      if (rule.package_type && !['all', 'new', 'renew'].includes(String(rule.package_type).toLowerCase())) {
+        return { ok: false, message: `Rule package_type must be all, new, or renew in ${product.name}.` };
+      }
+
       const numericFields = [
         'min_qty',
         'max_qty',
@@ -171,8 +175,15 @@ export const calculateIncentiveFromRules = ({
 
   let incentive = 0;
   let setApplied = false;
+  let explicitRenewApplied = false;
 
   for (const rule of rules) {
+    if (rule.package_type && rule.package_type !== 'all') {
+      if (String(rule.package_type).toLowerCase() !== String(packageType || 'new').toLowerCase()) {
+        continue;
+      }
+    }
+
     const qtyMin = getNumericBound(rule, ['min_qty', 'min_order']);
     const qtyMax = getNumericBound(rule, ['max_qty', 'max_order']);
     const rateMin = getNumericBound(rule, ['min_rate']);
@@ -199,6 +210,10 @@ export const calculateIncentiveFromRules = ({
     const pct = rule.percent_of_price !== undefined && rule.percent_of_price !== null ? Number(rule.percent_of_price) : 0;
     const amount = (Number.isFinite(flat) ? flat : 0) + (Number.isFinite(pct) ? priceNum * pct : 0);
 
+    if (String(rule.package_type || '').toLowerCase() === 'renew') {
+      explicitRenewApplied = true;
+    }
+
     if (String(rule.mode || 'set') === 'add') {
       incentive += amount;
     } else {
@@ -210,7 +225,7 @@ export const calculateIncentiveFromRules = ({
     }
   }
 
-  if (String(packageType).toLowerCase() === 'renew') {
+  if (String(packageType).toLowerCase() === 'renew' && !explicitRenewApplied) {
     const mult = config.renewal_multiplier !== undefined ? Number(config.renewal_multiplier) : 0.5;
     incentive *= Number.isFinite(mult) ? mult : 0.5;
   }
@@ -239,6 +254,7 @@ export const getApplicableRulePercentage = ({
   if (!config || typeof config !== 'object') return 0;
 
   let rawPercentage = null;
+  let matchedExplicitRenew = false;
 
   if (Array.isArray(config.products) && productName) {
     const product = config.products.find(
@@ -256,6 +272,12 @@ export const getApplicableRulePercentage = ({
 
       // 1. Try matching rule by bounds
       for (const rule of rules) {
+        if (rule.package_type && rule.package_type !== 'all') {
+          if (String(rule.package_type).toLowerCase() !== String(packageType || 'new').toLowerCase()) {
+            continue;
+          }
+        }
+
         const qtyMin = getNumericBound(rule, ['min_qty', 'min_order']);
         const qtyMax = getNumericBound(rule, ['max_qty', 'max_order']);
         const rateMin = getNumericBound(rule, ['min_rate']);
@@ -279,6 +301,9 @@ export const getApplicableRulePercentage = ({
         if (matchQty && matchRate && matchPrice) {
           if (rule.percent_of_price !== undefined && rule.percent_of_price !== null && rule.percent_of_price !== '') {
             rawPercentage = Number(rule.percent_of_price);
+            if (String(rule.package_type || '').toLowerCase() === 'renew') {
+              matchedExplicitRenew = true;
+            }
             break;
           }
         }
@@ -317,7 +342,7 @@ export const getApplicableRulePercentage = ({
   // If stored as 5 or 10, keep as 5 or 10
   let percentage = rawPercentage <= 1 ? rawPercentage * 100 : rawPercentage;
 
-  if (String(packageType).toLowerCase() === 'renew') {
+  if (String(packageType).toLowerCase() === 'renew' && !matchedExplicitRenew) {
     const mult = config.renewal_multiplier !== undefined ? Number(config.renewal_multiplier) : 0.5;
     percentage *= Number.isFinite(mult) ? mult : 0.5;
   }

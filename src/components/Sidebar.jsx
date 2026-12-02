@@ -32,14 +32,16 @@ import { API_BASE_URL } from '../lib/api';
 const drawerWidth = 274;
 
 const PAYROLL_CHILDREN = [
-  { label: 'Overview',         to: '/app/payroll',              icon: AccountBalanceWallet },
-  { label: 'Settings',         to: '/app/payroll/settings',     icon: Tune },
-  { label: 'Components',       to: '/app/payroll/components',   icon: AccountTree },
-  { label: 'Structures',       to: '/app/payroll/templates',    icon: AccountTree },
-  { label: 'Assignments',      to: '/app/payroll/assignments',  icon: Group },
-  { label: 'Run Payroll',      to: '/app/payroll',              icon: PlayCircle, runOnly: true },
-  { label: 'History',          to: '/app/payroll/history',      icon: History },
-  { label: 'Audit Log',        to: '/app/payroll/audit',        icon: Security },
+  { label: 'Overview',             to: '/app/payroll',              icon: AccountBalanceWallet },
+  { label: 'Settings',             to: '/app/payroll/settings',     icon: Tune },
+  { label: 'Deduction Management', to: '/app/payroll/deductions',   icon: Security },
+  { label: 'Preview & Simulator',  to: '/app/payroll/simulator',    icon: BarChart },
+  { label: 'Components',           to: '/app/payroll/components',   icon: AccountTree },
+  { label: 'Structures',           to: '/app/payroll/templates',    icon: AccountTree },
+  { label: 'Assignments',          to: '/app/payroll/assignments',  icon: Group },
+  { label: 'Run Payroll',          to: '/app/payroll',              icon: PlayCircle, runOnly: true },
+  { label: 'History',              to: '/app/payroll/history',      icon: History },
+  { label: 'Audit Log',            to: '/app/payroll/audit',        icon: Security },
 ];
 
 const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
@@ -59,12 +61,12 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
         { label: 'Admin Settings', to: '/app/settings', icon: Settings },
       ];
     }
-    if (user?.role === 'company_admin' || user?.role === 'hr_manager') {
+    if (['company_admin', 'hr_manager', 'hr_admin', 'payroll_admin', 'finance', 'manager', 'auditor'].includes(user?.role)) {
       return [
         { label: 'Dashboard',     to: '/app/dashboard',    icon: Dashboard },
         { label: 'Employees',     to: '/app/employees',    icon: People },
         { label: 'Attendance',    to: '/app/attendance',   icon: CheckCircle },
-        { label: 'Attendance ER', to: '/app/attendance-er',icon: Edit },
+        { label: 'Attendance AR', to: '/app/attendance-er',icon: Edit },
         { label: 'Leave',         to: '/app/leave',        icon: EventNote },
         { label: 'Shifts',        to: '/app/shifts',       icon: AccessTime },
         { label: 'Holidays',      to: '/app/holidays',     icon: Celebration },
@@ -106,13 +108,55 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
 
   const content = (
     <Box sx={{ height: '100%', bgcolor: '#0F172A', color: '#E2E8F0', display: 'flex', flexDirection: 'column', overflow: 'auto' }}>
-      <Stack spacing={0.5} sx={{ p: 2, pb: 1, flexShrink: 0 }}>
-{logoSrc ? <Avatar src={logoSrc} variant="rounded" sx={{ width: 56, height: 56, mb: 0.5, bgcolor: 'white', borderRadius: 1 }} /> : null}
-        <Typography fontWeight={800}>{brandName}</Typography>
-        <Typography variant="caption" sx={{ color: '#94A3B8' }}>
-          {subLabel}
-        </Typography>
-      </Stack>
+      <Box sx={{ p: 2, pb: 1.5, flexShrink: 0, borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+        <Stack direction="row" spacing={1.5} alignItems="center">
+          {logoSrc ? (
+            <Avatar
+              src={logoSrc}
+              variant="rounded"
+              sx={{
+                width: 44,
+                height: 44,
+                bgcolor: 'white',
+                borderRadius: 2,
+                p: 0.5,
+                objectFit: 'contain',
+                boxShadow: '0 2px 8px rgba(0,0,0,0.25)',
+                flexShrink: 0,
+              }}
+            />
+          ) : null}
+          <Box sx={{ minWidth: 0, flex: 1 }}>
+            <Typography
+              fontWeight={800}
+              sx={{
+                fontSize: '0.95rem',
+                lineHeight: 1.25,
+                color: '#F8FAFC',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {brandName}
+            </Typography>
+            <Typography
+              variant="caption"
+              sx={{
+                color: '#94A3B8',
+                fontSize: '0.75rem',
+                fontWeight: 600,
+                display: 'block',
+                mt: 0.25,
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+              }}
+            >
+              {subLabel}
+            </Typography>
+          </Box>
+        </Stack>
+      </Box>
       <List sx={{ width: '100%', bgcolor: 'transparent', overflow: 'visible', flex: 1, p: 2, pt: 1 }}>
         {navItems.map((item) => {
           const isPayrollParent = item.hasChildren && location.pathname.startsWith('/app/payroll');

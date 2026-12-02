@@ -1,12 +1,15 @@
 import dotenv from 'dotenv';
 import path from 'path';
-dotenv.config({ path: path.join(process.cwd(), 'backend/.env') });
+import { fileURLToPath } from 'url';
 import fs from 'fs/promises';
 import { pool } from './src/db.js';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.join(__dirname, '.env') });
+
 async function runIncentiveMigration() {
   try {
-    const sqlPath = path.join(process.cwd(), 'backend/sql', 'incentive_schema.sql');
+    const sqlPath = path.join(__dirname, 'sql', 'incentive_schema.sql');
     const sql = await fs.readFile(sqlPath, 'utf8');
     
     console.log('Running incentive schema migration...');

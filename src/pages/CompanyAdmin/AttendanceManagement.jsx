@@ -46,6 +46,7 @@ import {
   Cancel,
   AccessTime,
   Schedule,
+  AlarmOn,
   EventBusy,
   Work,
   WarningAmber,
@@ -70,6 +71,13 @@ export default function AttendanceManagement() {
   const [employees, setEmployees] = useState([]);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [recordStep, setRecordStep] = useState(0);
+
+  const [earlyReleaseOpen, setEarlyReleaseOpen] = useState(false);
+  const [earlyReleasesList, setEarlyReleasesList] = useState([]);
+  const [earlyReleaseForm, setEarlyReleaseForm] = useState({
+    release_date: new Date().toISOString().split('T')[0],
+    reason: '',
+  });
 
   const [filters, setFilters] = useState({
     start_date: new Date(new Date().setDate(1)).toISOString().split('T')[0],
@@ -111,9 +119,65 @@ export default function AttendanceManagement() {
     }
   };
 
+  const loadEarlyReleases = async () => {
+    try {
+      const data = await apiRequest('/attendance/early-releases');
+      setEarlyReleasesList(data || []);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     loadData();
+    loadEarlyReleases();
   }, [filters.start_date, filters.end_date, filters.employee_id, filters.status]);
+
+  const handleDeclareEarlyRelease = async () => {
+    if (!earlyReleaseForm.release_date) {
+      setMessage({ type: 'error', text: 'Please select a date for early release.' });
+      return;
+    }
+    try {
+      const res = await apiRequest('/attendance/early-releases', {
+        method: 'POST',
+        body: earlyReleaseForm,
+      });
+      setMessage({ type: 'success', text: res.message || 'Early release approved successfully.' });
+      setEarlyReleaseOpen(false);
+      loadEarlyReleases();
+      loadData();
+    } catch (error) {
+      setMessage({ type: 'error', text: error.message });
+    }
+  };
+
+  const handleRevokeEarlyRelease = async (date) => {
+    try {
+      const dateKey = typeof date === 'string' ? date.split('T')[0] : toDateKey(date);
+      const res = await apiRequest(`/attendance/early-releases/${dateKey}`, {
+        method: 'DELETE',
+      });
+      setMessage({ type: 'success', text: res.message || 'Early release revoked.' });
+      loadEarlyReleases();
+      loadData();
+    } catch (error) {
+      setMessage({ type: 'error', text: error.message });
+    }
+  };
+
+  const handleToggleRecordEarlyRelease = async (record) => {
+    try {
+      const res = await apiRequest(`/attendance/records/${record.id}/early-release`, {
+        method: 'PUT',
+        body: { is_early_release: !record.is_early_release },
+      });
+      setMessage({ type: 'success', text: res.message || 'Record early release updated.' });
+      loadData();
+    } catch (error) {
+      setMessage({ type: 'error', text: error.message });
+    }
+  };
 
   const applyQuickRange = (range) => {
     const today = new Date();
@@ -290,9 +354,20 @@ export default function AttendanceManagement() {
             Daily reconciled attendance tracking with date-wise grouping and employee lifecycle audit.
           </Typography>
         </Box>
-        <Button variant="contained" color="primary" startIcon={<Download />} onClick={handleExport} sx={{ alignSelf: { xs: 'flex-start', sm: 'auto' } }}>
-          Export Report
-        </Button>
+        <Stack direction="row" spacing={1.5} alignItems="center" sx={{ alignSelf: { xs: 'flex-start', sm: 'auto' } }}>
+          <Button
+            variant="outlined"
+            color="warning"
+            startIcon={<AlarmOn />}
+            onClick={() => setEarlyReleaseOpen(true)}
+            sx={{ fontWeight: 700 }}
+          >
+            Early Release
+          </Button>
+          <Button variant="contained" color="primary" startIcon={<Download />} onClick={handleExport}>
+            Export Report
+          </Button>
+        </Stack>
       </Box>
 
       <Snackbar
@@ -494,6 +569,15 @@ export default function AttendanceManagement() {
                       {dayGroup.is_today && (
                         <Chip label="Today" color="success" size="small" sx={{ fontWeight: 700, height: 22 }} />
                       )}
+                      {earlyReleasesList.some((er) => (er.release_date?.split('T')[0] || er.release_date) === dayGroup.date) && (
+                        <Chip
+                          icon={<AlarmOn fontSize="small" />}
+                          label="Early Release Day"
+                          color="warning"
+                          size="small"
+                          sx={{ fontWeight: 700, height: 22 }}
+                        />
+                      )}
                     </Stack>
 
                     {/* Summary Counts Bar for that Date */}
@@ -634,15 +718,38 @@ export default function AttendanceManagement() {
                                   record.hl_applied ? { fontWeight: 700, bgcolor: '#ea580c', color: '#fff' } : {}
                                 }
                               />
+                              {record.is_early_release && (
+                                <Chip
+                                  icon={<AlarmOn sx={{ fontSize: '12px !important' }} />}
+                                  label="EARLY RELEASE"
+                                  size="small"
+                                  color="warning"
+                                  variant="outlined"
+                                  sx={{ fontWeight: 700, fontSize: '0.65rem', height: 20, mt: 0.5, display: 'flex' }}
+                                />
+                              )}
                             </TableCell>
                             <TableCell align="center">
-                              <Button
-                                size="small"
-                                startIcon={<Visibility />}
-                                onClick={() => { setSelectedRecord(record); setRecordStep(0); }}
-                              >
-                                View
-                              </Button>
+                              <Stack direction="row" spacing={0.5} justifyContent="center" alignItems="center">
+                                <Button
+                                  size="small"
+                                  startIcon={<Visibility />}
+                                  onClick={() => { setSelectedRecord(record); setRecordStep(0); }}
+                                >
+                                  View
+                                </Button>
+                                <Tooltip title={record.is_early_release ? 'Revoke early release status' : 'Waive half-day / grant early release full day'}>
+                                  <Button
+                                    size="small"
+                                    variant="outlined"
+                                    color={record.is_early_release ? 'secondary' : 'warning'}
+                                    onClick={() => handleToggleRecordEarlyRelease(record)}
+                                    sx={{ minWidth: 0, px: 1, fontSize: '0.68rem', py: 0.25 }}
+                                  >
+                                    {record.is_early_release ? 'Revoke ER' : 'Grant ER'}
+                                  </Button>
+                                </Tooltip>
+                              </Stack>
                             </TableCell>
                           </TableRow>
                         ))}
@@ -716,15 +823,38 @@ export default function AttendanceManagement() {
                             record.hl_applied ? { fontWeight: 700, bgcolor: '#ea580c', color: '#fff' } : {}
                           }
                         />
+                        {record.is_early_release && (
+                          <Chip
+                            icon={<AlarmOn sx={{ fontSize: '12px !important' }} />}
+                            label="EARLY RELEASE"
+                            size="small"
+                            color="warning"
+                            variant="outlined"
+                            sx={{ fontWeight: 700, fontSize: '0.65rem', height: 20, mt: 0.5, display: 'flex' }}
+                          />
+                        )}
                       </TableCell>
                       <TableCell align="center">
-                        <Button
-                          size="small"
-                          startIcon={<Visibility />}
-                          onClick={() => { setSelectedRecord(record); setRecordStep(0); }}
-                        >
-                          View
-                        </Button>
+                        <Stack direction="row" spacing={0.5} justifyContent="center" alignItems="center">
+                          <Button
+                            size="small"
+                            startIcon={<Visibility />}
+                            onClick={() => { setSelectedRecord(record); setRecordStep(0); }}
+                          >
+                            View
+                          </Button>
+                          <Tooltip title={record.is_early_release ? 'Revoke early release status' : 'Waive half-day / grant early release full day'}>
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              color={record.is_early_release ? 'secondary' : 'warning'}
+                              onClick={() => handleToggleRecordEarlyRelease(record)}
+                              sx={{ minWidth: 0, px: 1, fontSize: '0.68rem', py: 0.25 }}
+                            >
+                              {record.is_early_release ? 'Revoke ER' : 'Grant ER'}
+                            </Button>
+                          </Tooltip>
+                        </Stack>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -847,6 +977,114 @@ export default function AttendanceManagement() {
           <Box sx={{ flexGrow: 1 }} />
           <Button onClick={handleBack} disabled={recordStep === 0}>Back</Button>
           <Button onClick={handleNext} disabled={recordStep === recordSteps.length - 1}>Next</Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Early Release Management Dialog */}
+      <Dialog
+        open={earlyReleaseOpen}
+        onClose={() => setEarlyReleaseOpen(false)}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 1 }}>
+          <AlarmOn color="warning" />
+          Company Early Release Management
+        </DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
+            Declare company-wide early release for a specific date (e.g. festivals, severe weather, or company events).
+            When early release is declared, employees punching out early will <strong>NOT</strong> be penalized with a half-day or absent status — they will be marked as full-day <strong>Present</strong> with an Early Release tag.
+          </Typography>
+
+          <Paper variant="outlined" sx={{ p: 2.5, mb: 3, borderRadius: 2, bgcolor: '#FFFDF5', borderColor: '#FDE68A' }}>
+            <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1.5, color: '#92400E' }}>
+              Declare Early Release for a Date
+            </Typography>
+            <Grid container spacing={2} alignItems="center">
+              <Grid size={{ xs: 12, sm: 4 }}>
+                <TextField
+                  fullWidth
+                  size="small"
+                  label="Release Date"
+                  type="date"
+                  value={earlyReleaseForm.release_date}
+                  onChange={(e) => setEarlyReleaseForm({ ...earlyReleaseForm, release_date: e.target.value })}
+                  slotProps={{ inputLabel: { shrink: true } }}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 5 }}>
+                <TextField
+                  fullWidth
+                  size="small"
+                  label="Reason / Occasion"
+                  placeholder="e.g. Festival Eve, Heavy Rain, Early Dismissal"
+                  value={earlyReleaseForm.reason}
+                  onChange={(e) => setEarlyReleaseForm({ ...earlyReleaseForm, reason: e.target.value })}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 3 }}>
+                <Button
+                  fullWidth
+                  variant="contained"
+                  color="warning"
+                  onClick={handleDeclareEarlyRelease}
+                  sx={{ height: 40, fontWeight: 700 }}
+                >
+                  Declare Release
+                </Button>
+              </Grid>
+            </Grid>
+          </Paper>
+
+          <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+            Configured Early Release Dates ({earlyReleasesList.length})
+          </Typography>
+          <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+            <Table size="small">
+              <TableHead sx={{ bgcolor: '#F8FAFC' }}>
+                <TableRow>
+                  <TableCell sx={{ fontWeight: 700 }}>Date</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Reason</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Declared At</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 700 }}>Action</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {earlyReleasesList.map((er) => (
+                  <TableRow key={er.id || er.release_date} hover>
+                    <TableCell sx={{ fontWeight: 700 }}>
+                      {formatDateKey(er.release_date, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })}
+                    </TableCell>
+                    <TableCell>{er.reason || 'Early Release'}</TableCell>
+                    <TableCell sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>
+                      {er.created_at ? new Date(er.created_at).toLocaleDateString() : '—'}
+                    </TableCell>
+                    <TableCell align="right">
+                      <Button
+                        size="small"
+                        color="error"
+                        variant="outlined"
+                        onClick={() => handleRevokeEarlyRelease(er.release_date)}
+                      >
+                        Revoke
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {earlyReleasesList.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={4} align="center" sx={{ py: 3, color: 'text.secondary' }}>
+                      No active early release dates configured.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2 }}>
+          <Button onClick={() => setEarlyReleaseOpen(false)}>Close</Button>
         </DialogActions>
       </Dialog>
     </Box>

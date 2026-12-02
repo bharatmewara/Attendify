@@ -1,6 +1,7 @@
 import express from 'express';
 import { query } from '../db.js';
-import { authenticate, authorize, requireCompanyContext, tenantIsolation } from '../middleware/auth.middleware.js';
+import { authenticate, authorize, ROLE_GROUPS, requireCompanyContext, tenantIsolation } from '../middleware/auth.middleware.js';
+import { validateShiftThresholds } from '../utils/shiftAttendancePolicy.js';
 
 const router = express.Router();
 const normalizeOptionalTime = (value) => {
@@ -22,29 +23,60 @@ router.get('/', authenticate, tenantIsolation, async (req, res) => {
 });
 
 // Create shift
-router.post('/', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
+router.post('/', authenticate, authorize(...ROLE_GROUPS.HR_POLICY_EDITORS), tenantIsolation, requireCompanyContext, async (req, res) => {
   const {
     name, start_time, end_time, working_days, grace_period_minutes,
-    late_penalty_per_minute, early_leave_penalty_per_minute,
-    min_hours_full_day, min_hours_half_day, max_punch_in_time,
-    late_threshold_for_hl_minutes
+    late_penalty_per_minute = 0, early_leave_penalty_per_minute = 0,
+    min_hours_full_day = 8.0, min_hours_half_day = 4.0, max_punch_in_time,
+    late_threshold_for_hl_minutes,
+    min_hours_absent = 4.0, break_duration_minutes = 0,
+    shift_type = 'fixed',
+    weekly_off_days = ['Saturday', 'Sunday'],
+    overtime_eligible = false,
+    overtime_threshold_hours = 8.0,
+    overtime_approval_required = true,
+    late_rule_config = {},
+    early_leave_rule_config = {},
   } = req.body;
+
+  const thresholdError = validateShiftThresholds({
+    start_time,
+    end_time,
+    shift_type,
+    min_hours_full_day,
+    min_hours_half_day,
+    min_hours_absent,
+    break_duration_minutes,
+  });
+  if (thresholdError) {
+    return res.status(400).json({ message: thresholdError });
+  }
 
   try {
     const result = await query(
       `INSERT INTO shifts (
-        company_id, name, start_time, end_time, working_days, grace_period_minutes, 
+        company_id, name, start_time, end_time, working_days, grace_period_minutes,
         late_penalty_per_minute, early_leave_penalty_per_minute,
         min_hours_full_day, min_hours_half_day, max_punch_in_time,
-        late_threshold_for_hl_minutes
+        late_threshold_for_hl_minutes, min_hours_absent, break_duration_minutes,
+        shift_type, weekly_off_days, overtime_eligible, overtime_threshold_hours,
+        overtime_approval_required, late_rule_config, early_leave_rule_config
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
       RETURNING *`,
       [
-        req.companyId, name, start_time, end_time, JSON.stringify(working_days), grace_period_minutes, 
-        late_penalty_per_minute, early_leave_penalty_per_minute,
-        min_hours_full_day || 8.0, min_hours_half_day || 4.0, normalizeOptionalTime(max_punch_in_time),
-        late_threshold_for_hl_minutes ? Number(late_threshold_for_hl_minutes) : null
+        req.companyId, name, start_time, end_time, JSON.stringify(working_days || []), Number(grace_period_minutes || 0),
+        Number(late_penalty_per_minute || 0), Number(early_leave_penalty_per_minute || 0),
+        Number(min_hours_full_day || 8.0), Number(min_hours_half_day || 4.0), normalizeOptionalTime(max_punch_in_time),
+        late_threshold_for_hl_minutes ? Number(late_threshold_for_hl_minutes) : null,
+        Number(min_hours_absent), Number(break_duration_minutes ?? 0),
+        shift_type || 'fixed',
+        JSON.stringify(weekly_off_days || []),
+        Boolean(overtime_eligible),
+        Number(overtime_threshold_hours || min_hours_full_day || 8.0),
+        overtime_approval_required !== false,
+        JSON.stringify(late_rule_config || {}),
+        JSON.stringify(early_leave_rule_config || {}),
       ]
     );
 
@@ -55,29 +87,60 @@ router.post('/', authenticate, authorize('company_admin', 'super_admin'), tenant
 });
 
 // Update shift
-router.put('/:id', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, async (req, res) => {
+router.put('/:id', authenticate, authorize(...ROLE_GROUPS.HR_POLICY_EDITORS), tenantIsolation, async (req, res) => {
   const { id } = req.params;
   const {
     name, start_time, end_time, working_days, grace_period_minutes,
-    late_penalty_per_minute, early_leave_penalty_per_minute, is_active,
-    min_hours_full_day, min_hours_half_day, max_punch_in_time,
-    late_threshold_for_hl_minutes
+    late_penalty_per_minute = 0, early_leave_penalty_per_minute = 0, is_active = true,
+    min_hours_full_day = 8.0, min_hours_half_day = 4.0, max_punch_in_time,
+    late_threshold_for_hl_minutes,
+    min_hours_absent = 4.0, break_duration_minutes = 0,
+    shift_type = 'fixed',
+    weekly_off_days = ['Saturday', 'Sunday'],
+    overtime_eligible = false,
+    overtime_threshold_hours = 8.0,
+    overtime_approval_required = true,
+    late_rule_config = {},
+    early_leave_rule_config = {},
   } = req.body;
+
+  const thresholdError = validateShiftThresholds({
+    start_time,
+    end_time,
+    shift_type,
+    min_hours_full_day,
+    min_hours_half_day,
+    min_hours_absent,
+    break_duration_minutes,
+  });
+  if (thresholdError) {
+    return res.status(400).json({ message: thresholdError });
+  }
 
   try {
     const result = await query(
-      `UPDATE shifts 
+      `UPDATE shifts
        SET name = $1, start_time = $2, end_time = $3, working_days = $4, grace_period_minutes = $5,
            late_penalty_per_minute = $6, early_leave_penalty_per_minute = $7, is_active = $8,
            min_hours_full_day = $9, min_hours_half_day = $10, max_punch_in_time = $11,
-           late_threshold_for_hl_minutes = $12
-       WHERE id = $13::int AND ($14::int IS NULL OR company_id = $14::int)
+           late_threshold_for_hl_minutes = $12, min_hours_absent = $13, break_duration_minutes = $14,
+           shift_type = $15, weekly_off_days = $16, overtime_eligible = $17, overtime_threshold_hours = $18,
+           overtime_approval_required = $19, late_rule_config = $20, early_leave_rule_config = $21
+       WHERE id = $22::int AND ($23::int IS NULL OR company_id = $23::int)
        RETURNING *`,
       [
-        name, start_time, end_time, JSON.stringify(working_days), grace_period_minutes, 
-        late_penalty_per_minute, early_leave_penalty_per_minute, is_active,
-        min_hours_full_day, min_hours_half_day, normalizeOptionalTime(max_punch_in_time),
+        name, start_time, end_time, JSON.stringify(working_days || []), Number(grace_period_minutes || 0),
+        Number(late_penalty_per_minute || 0), Number(early_leave_penalty_per_minute || 0), Boolean(is_active),
+        Number(min_hours_full_day), Number(min_hours_half_day), normalizeOptionalTime(max_punch_in_time),
         late_threshold_for_hl_minutes !== undefined ? (late_threshold_for_hl_minutes ? Number(late_threshold_for_hl_minutes) : null) : null,
+        Number(min_hours_absent), Number(break_duration_minutes ?? 0),
+        shift_type || 'fixed',
+        JSON.stringify(weekly_off_days || []),
+        Boolean(overtime_eligible),
+        Number(overtime_threshold_hours || min_hours_full_day || 8.0),
+        overtime_approval_required !== false,
+        JSON.stringify(late_rule_config || {}),
+        JSON.stringify(early_leave_rule_config || {}),
         id, req.companyId
       ]
     );

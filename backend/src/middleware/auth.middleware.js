@@ -94,3 +94,14 @@ export const requireCompanyContext = (req, res, next) => {
   }
   return next();
 };
+
+// Role permission groups aligned with HRMS RBAC matrix (Phase 14)
+export const ROLE_GROUPS = {
+  ALL_POLICY_EDITORS: ['super_admin', 'company_admin', 'hr_admin', 'hr_manager', 'payroll_admin'],
+  HR_POLICY_EDITORS: ['super_admin', 'company_admin', 'hr_admin', 'hr_manager'],
+  PAYROLL_OPERATORS: ['super_admin', 'company_admin', 'payroll_admin', 'finance'],
+  PAYROLL_APPROVERS: ['super_admin', 'company_admin', 'finance'],
+  PAYROLL_VIEWERS: ['super_admin', 'company_admin', 'hr_admin', 'hr_manager', 'payroll_admin', 'finance', 'auditor'],
+  ATTENDANCE_MANAGERS: ['super_admin', 'company_admin', 'hr_admin', 'hr_manager', 'manager'],
+};
+
