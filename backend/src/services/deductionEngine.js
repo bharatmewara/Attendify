@@ -67,21 +67,26 @@ export function resolveDivisor({
  *  1. Approved LWP date takes precedence over `absent` or `half_day` on that same date.
  *  2. Approved Paid Leave date is NEVER charged as absent or LWP.
  *  3. Early Release (`is_early_release = true`) waives half-day & early-leaving penalties.
- *  4. Late arrival converted into Half Day (`hl_applied = true` or late rule half_day)
+ *  4. Declared Company Holidays (`holidayDates` or `status === 'holiday'`) are ALWAYS
+ *     treated as Full Day Present (`presentDays += 1`) with zero absent/half-day/late/early deductions.
+ *  5. Late arrival converted into Half Day (`hl_applied = true` or late rule half_day)
  *     does NOT ALSO trigger a duplicate per-minute/per-occurrence late salary penalty on that date.
  */
 export function reconcileAttendanceAndLeaveEvents({
   attendanceRecords = [],
   approvedLwpDates = [],
   approvedPaidLeaveDates = [],
+  holidayDates = [],
   unpaidLeaveTotalDays = 0,
   shift = null,
   payrollSettings = {},
 }) {
+  const holidaySet = new Set((holidayDates || []).map((d) => String(d).slice(0, 10)).filter(Boolean));
   const paidLeaveSet = new Set(approvedPaidLeaveDates.map((d) => String(d).slice(0, 10)));
   const lwpSet = new Set(approvedLwpDates.map((d) => String(d).slice(0, 10)));
 
   let presentDays = 0;
+  let holidayDays = 0;
   let onDutyDays = 0;
   let paidLeaveAttendanceDays = 0;
   let confirmedAbsentDays = 0;
@@ -93,6 +98,7 @@ export function reconcileAttendanceAndLeaveEvents({
   let totalOvertimeMinutes = 0;
   let totalCompletedHours = 0;
 
+  const seenDates = new Set();
   const absentDates = [];
   const halfDayDates = [];
   const lateRecords = [];
@@ -100,9 +106,18 @@ export function reconcileAttendanceAndLeaveEvents({
 
   for (const rec of attendanceRecords) {
     const dateKey = String(rec.work_date).slice(0, 10);
+    seenDates.add(dateKey);
     const status = String(rec.status || '').toLowerCase();
     totalCompletedHours += Number(rec.total_hours || 0);
     totalOvertimeMinutes += Number(rec.overtime_minutes || 0);
+
+    // Declared company holiday (from `holidays` table or explicit `status = 'holiday'`) ->
+    // ALWAYS treated as Full Day Present with zero absent / half-day / late / early deductions.
+    if (holidaySet.has(dateKey) || status === 'holiday') {
+      presentDays += 1;
+      holidayDays += 1;
+      continue;
+    }
 
     // Date covered by approved LWP request -> counted strictly under LWP (never double counted as absent/half-day)
     if (lwpSet.has(dateKey)) {
@@ -152,11 +167,20 @@ export function reconcileAttendanceAndLeaveEvents({
     }
   }
 
+  // Credit declared company holidays that have no attendance_records row as Full Day Present
+  for (const hDate of holidaySet) {
+    if (!seenDates.has(hDate) && !paidLeaveSet.has(hDate) && !lwpSet.has(hDate)) {
+      presentDays += 1;
+      holidayDays += 1;
+    }
+  }
+
   // Fallback: if unpaidLeaveTotalDays passed (e.g. LWP approved days incl. sandwich) > lwpSet.size, use max
   const effectiveLwpDays = Math.max(Number(unpaidLeaveTotalDays || 0), lwpSet.size);
 
   return {
     presentDays,
+    holidayDays,
     onDutyDays,
     paidLeaveDays: Math.max(paidLeaveAttendanceDays, paidLeaveSet.size),
     unpaidLeaveDays: effectiveLwpDays,

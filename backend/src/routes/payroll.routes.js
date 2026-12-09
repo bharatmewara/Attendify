@@ -1875,16 +1875,43 @@ router.post('/calculate', authenticate, authorize('company_admin', 'super_admin'
       const salary = salaryResult.rows[0];
 
       const attResult = await query(
-        `SELECT COUNT(*) FILTER (WHERE status = 'present') AS present_days,
-                COUNT(*) FILTER (WHERE status = 'absent')  AS absent_days,
+        `SELECT COUNT(*) FILTER (
+                  WHERE status IN ('present', 'on_duty', 'holiday')
+                     OR is_early_release = TRUE
+                     OR work_date IN (SELECT holiday_date FROM holidays WHERE company_id = $4 AND holiday_date BETWEEN $5::date AND $6::date)
+                ) AS present_days,
+                COUNT(*) FILTER (
+                  WHERE status = 'absent'
+                    AND COALESCE(is_early_release, FALSE) = FALSE
+                    AND work_date NOT IN (SELECT holiday_date FROM holidays WHERE company_id = $4 AND holiday_date BETWEEN $5::date AND $6::date)
+                ) AS absent_days,
                 COUNT(*) FILTER (WHERE status = 'on_leave') AS leave_days,
-                COALESCE(SUM(late_minutes), 0) AS total_late_minutes,
-                COALESCE(SUM(early_leave_minutes), 0) AS total_early_leave_minutes
+                COALESCE(SUM(late_minutes) FILTER (
+                  WHERE work_date NOT IN (SELECT holiday_date FROM holidays WHERE company_id = $4 AND holiday_date BETWEEN $5::date AND $6::date)
+                ), 0) AS total_late_minutes,
+                COALESCE(SUM(early_leave_minutes) FILTER (
+                  WHERE COALESCE(is_early_release, FALSE) = FALSE
+                    AND work_date NOT IN (SELECT holiday_date FROM holidays WHERE company_id = $4 AND holiday_date BETWEEN $5::date AND $6::date)
+                ), 0) AS total_early_leave_minutes
          FROM attendance_records
          WHERE employee_id = $1 AND EXTRACT(MONTH FROM work_date) = $2 AND EXTRACT(YEAR FROM work_date) = $3`,
-        [empId, month, year],
+        [empId, month, year, req.companyId, startDate, endDate],
       );
       const att = attResult.rows[0];
+
+      // Declared company holidays without attendance records are still credited as Full Day Present
+      const extraHolidaysRes = await query(
+        `SELECT COUNT(*)::int AS holiday_days
+         FROM holidays h
+         WHERE h.company_id = $1
+           AND h.holiday_date BETWEEN $2::date AND $3::date
+           AND NOT EXISTS (
+             SELECT 1 FROM attendance_records ar
+             WHERE ar.employee_id = $4 AND ar.work_date = h.holiday_date
+           )`,
+        [req.companyId, startDate, endDate, empId],
+      );
+      const unrecordedHolidays = Number(extraHolidaysRes.rows[0]?.holiday_days || 0);
 
       const shiftResult = await query(
         `SELECT s.late_penalty_per_minute, s.early_leave_penalty_per_minute
@@ -1921,7 +1948,7 @@ router.post('/calculate', authenticate, authorize('company_admin', 'super_admin'
       const targetTotalSalary = Number(tierResult.rows[0]?.target_total_salary ?? 0);
       const extraIncome       = Math.max(0, targetTotalSalary - basicSalary);
 
-      const presentDays        = Number(att.present_days ?? 0);
+      const presentDays        = Number(att.present_days ?? 0) + unrecordedHolidays;
       const latePenalties      = parseFloat(shift.late_penalty_per_minute) * parseInt(att.total_late_minutes || 0);
       const earlyLeavePenalties = parseFloat(shift.early_leave_penalty_per_minute) * parseInt(att.total_early_leave_minutes || 0);
       const proratedBasic      = (basicSalary / workingDays) * presentDays;
@@ -1949,7 +1976,7 @@ router.post('/calculate', authenticate, authorize('company_admin', 'super_admin'
         [empId, req.companyId, month, year, basicSalary, totalAllowances, totalDeductions,
          latePenalties, earlyLeavePenalties, 0, targetTotalSalary, extraIncome,
          incentives, grossSalary, netSalary, workingDays,
-         att.present_days, att.absent_days, att.leave_days, req.user.id],
+         presentDays, att.absent_days, att.leave_days, req.user.id],
       );
       results.push(payrollResult.rows[0]);
     }

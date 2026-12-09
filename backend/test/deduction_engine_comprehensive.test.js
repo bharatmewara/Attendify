@@ -240,6 +240,8 @@ test('User Scenario: 15000 Gross, 25 Working Days, 5 Absent, 2 PL, 3 Half Days, 
     unpaidLeaveTotalDays: 0,
   });
 
+  assert.equal(reconciled.presentDays, 15, '14 present + 1 declared company holiday = 15 full paid present days');
+  assert.equal(reconciled.holidayDays, 1);
   assert.equal(reconciled.confirmedAbsentDays, 5);
   assert.equal(reconciled.paidLeaveDays, 2);
   assert.equal(reconciled.halfDays, 3);
@@ -544,6 +546,34 @@ test('Payroll Engine: Half-day, Leave/LWP, Absent & Hours deduct from contractua
     assert.equal(calc.total_deductions, 2175); // 600 + 1200 + 300 + 75
     assert.equal(calc.total_earnings, 20000);  // 15000 Gross + 5000 Incentive
     assert.equal(calc.net_salary, 17825);      // (15000 - 2175) + 5000
+
+    // Now declare 2 company holidays:
+    // 1) 2026-11-12 (overrides an existing absent record!)
+    // 2) 2026-11-18 (date with NO attendance record at all)
+    // Both MUST be treated as Full Day Present with zero absent deduction!
+    await client.query(
+      `INSERT INTO holidays (company_id, name, holiday_date) VALUES
+       ($1, 'Mid-Month Override Holiday', '2026-11-12'),
+       ($1, 'Declared Festival Holiday', '2026-11-18')`,
+      [compId],
+    );
+
+    const calcWithHolidays = await calculateEmployeePayroll({
+      employeeId: empId,
+      companyId: compId,
+      periodStart: '2026-11-01',
+      periodEnd: '2026-11-30',
+      workingDays: 25,
+    });
+
+    assert.equal(calcWithHolidays.success, true);
+    assert.equal(calcWithHolidays.reconciliation_snapshot.holiday_days, 2);
+    assert.equal(calcWithHolidays.present_days, 3, '1 present + 2 declared holidays = 3 full present days');
+    assert.equal(calcWithHolidays.absent_days, 1, 'Holiday on 2026-11-12 overrides absent');
+    const byCodeHol = Object.fromEntries(calcWithHolidays.deductions_snapshot.map((d) => [d.component_code, d.amount]));
+    assert.equal(byCodeHol.ABSENT, 600); // Only 1 absent day remaining
+    assert.equal(calcWithHolidays.total_deductions, 1575); // 600 LWP + 600 Absent + 300 HalfDay + 75 ShortHours
+    assert.equal(calcWithHolidays.net_salary, 18425);
   } finally {
     if (userId) await client.query('DELETE FROM users WHERE id = $1', [userId]).catch(() => {});
     if (compId) await client.query('DELETE FROM companies WHERE id = $1', [compId]).catch(() => {});

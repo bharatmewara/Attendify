@@ -338,6 +338,7 @@ export async function calculateEmployeePayroll({
   const [
     attRes,
     leaveRes,
+    holidaysRes,
     settingsRes,
     statutoryRes,
     taxDeclRes,
@@ -350,6 +351,7 @@ export async function calculateEmployeePayroll({
     query(
       `SELECT
          ar.*,
+         TO_CHAR(ar.work_date, 'YYYY-MM-DD') AS work_date,
          (COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AS is_early_release
        FROM attendance_records ar
        LEFT JOIN company_early_releases cer
@@ -359,7 +361,10 @@ export async function calculateEmployeePayroll({
       [employeeId, periodStart, periodEnd],
     ),
     query(
-      `SELECT lr.*, lt.is_paid, lt.code AS leave_code, lt.name AS leave_name
+      `SELECT lr.*,
+              TO_CHAR(lr.start_date, 'YYYY-MM-DD') AS start_date,
+              TO_CHAR(lr.end_date, 'YYYY-MM-DD') AS end_date,
+              lt.is_paid, lt.code AS leave_code, lt.name AS leave_name
        FROM leave_requests lr
        JOIN leave_types lt ON lr.leave_type_id = lt.id
        WHERE lr.employee_id = $1
@@ -367,6 +372,13 @@ export async function calculateEmployeePayroll({
          AND lr.start_date <= $3::date
          AND lr.end_date >= $2::date`,
       [employeeId, periodStart, periodEnd],
+    ),
+    query(
+      `SELECT TO_CHAR(holiday_date, 'YYYY-MM-DD') AS holiday_date, name
+       FROM holidays
+       WHERE company_id = $1
+         AND holiday_date BETWEEN $2::date AND $3::date`,
+      [companyId, periodStart, periodEnd],
     ),
     query(`SELECT * FROM payroll_settings WHERE company_id = $1`, [companyId]),
     query(`SELECT * FROM company_statutory_settings WHERE company_id = $1`, [companyId]),
@@ -425,6 +437,16 @@ export async function calculateEmployeePayroll({
 
   const effectiveWorkingDays = Number(payrollSettings.working_days_rule || workingDays || 26);
 
+  const joinDateKey = employee.joining_date
+    ? (employee.joining_date instanceof Date ? employee.joining_date.toLocaleDateString('en-CA') : String(employee.joining_date).slice(0, 10))
+    : null;
+  const exitDateKey = employee.exit_date
+    ? (employee.exit_date instanceof Date ? employee.exit_date.toLocaleDateString('en-CA') : String(employee.exit_date).slice(0, 10))
+    : null;
+  const holidayDates = (holidaysRes.rows || [])
+    .map((h) => h.holiday_date)
+    .filter((d) => (!joinDateKey || d >= joinDateKey) && (!exitDateKey || d <= exitDateKey));
+
   // Separate Paid vs LWP approved leave rows (honoring sandwich-charged days if stored)
   const paidLeaveRows = leaveRes.rows.filter((l) => l.is_paid !== false);
   const unpaidLeaveRows = leaveRes.rows.filter((l) => l.is_paid === false);
@@ -435,11 +457,12 @@ export async function calculateEmployeePayroll({
     0,
   );
 
-  // 4. Reconcile Attendance & Leave cleanly (prevents overlapping double deductions!)
+  // 4. Reconcile Attendance, Declared Holidays & Leave cleanly (prevents overlapping double deductions!)
   const reconciled = reconcileAttendanceAndLeaveEvents({
     attendanceRecords: attRes.rows,
     approvedLwpDates,
     approvedPaidLeaveDates,
+    holidayDates,
     unpaidLeaveTotalDays: unpaidChargedSum,
     shift: activeShift,
     payrollSettings,
@@ -690,6 +713,7 @@ export async function calculateEmployeePayroll({
     reconciliation_snapshot: {
       eligible_working_days: effectiveWorkingDays,
       present_days: reconciled.presentDays,
+      holiday_days: reconciled.holidayDays || 0,
       on_duty_days: reconciled.onDutyDays,
       half_days: reconciled.halfDays,
       confirmed_absent_days: reconciled.confirmedAbsentDays,
@@ -707,6 +731,7 @@ export async function calculateEmployeePayroll({
     },
     attendance_snapshot: {
       present_days: reconciled.presentDays,
+      holiday_days: reconciled.holidayDays || 0,
       absent_days: reconciled.confirmedAbsentDays,
       leave_days: reconciled.paidLeaveDays,
       half_days: reconciled.halfDays,
