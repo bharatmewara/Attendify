@@ -548,6 +548,8 @@ export default function EmployeeManagement() {
                   <TableCell sx={{ fontWeight: 600 }}>Login ID</TableCell>
                   <TableCell sx={{ fontWeight: 600 }}>Department</TableCell>
                   <TableCell sx={{ fontWeight: 600 }}>Designation</TableCell>
+                  <TableCell sx={{ fontWeight: 600 }}>Shift</TableCell>
+                  <TableCell sx={{ fontWeight: 600 }}>Salary</TableCell>
                   <TableCell sx={{ fontWeight: 600 }}>Type</TableCell>
                   <TableCell sx={{ fontWeight: 600 }}>Status</TableCell>
                   <TableCell sx={{ fontWeight: 600 }}>Actions</TableCell>
@@ -563,6 +565,34 @@ export default function EmployeeManagement() {
                     </TableCell>
                     <TableCell>{emp.department_name || 'N/A'}</TableCell>
                     <TableCell>{emp.designation_title || 'N/A'}</TableCell>
+                    <TableCell>
+                      {emp.shift_name ? (
+                        <Box>
+                          <Typography variant="body2" fontWeight={600} sx={{ lineHeight: 1.2 }}>{emp.shift_name}</Typography>
+                          {emp.shift_start_time && emp.shift_end_time ? (
+                            <Typography variant="caption" color="text.secondary">
+                              {String(emp.shift_start_time).slice(0, 5)} – {String(emp.shift_end_time).slice(0, 5)}
+                            </Typography>
+                          ) : null}
+                        </Box>
+                      ) : (
+                        <Typography variant="caption" color="text.secondary">Not assigned</Typography>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {emp.gross_salary != null || emp.salary_template_name ? (
+                        <Box>
+                          <Typography variant="body2" fontWeight={700} color="success.main" sx={{ lineHeight: 1.2 }}>
+                            ₹{Number(emp.gross_salary || 0).toLocaleString('en-IN')}
+                          </Typography>
+                          {emp.salary_template_name ? (
+                            <Typography variant="caption" color="text.secondary">{emp.salary_template_name}</Typography>
+                          ) : null}
+                        </Box>
+                      ) : (
+                        <Typography variant="caption" color="text.secondary">Not assigned</Typography>
+                      )}
+                    </TableCell>
                     <TableCell>
                       <Chip label={emp.employment_type} size="small" sx={{ textTransform: 'capitalize' }} />
                     </TableCell>
@@ -1106,11 +1136,58 @@ export default function EmployeeManagement() {
                   <Grid item xs={12} md={6}>
                     <Typography variant="subtitle2" color="primary" gutterBottom fontWeight={700}>Salary Structure</Typography>
                     {viewProfile.salary ? (
-                      <Paper variant="outlined" sx={{ p: 2 }}>
-                        <Stack spacing={1}>
-                          <Box sx={{ display: 'flex', justifyContent: 'space-between' }}><Typography variant="body2">Basic Salary:</Typography><Typography variant="body2" fontWeight={700}>₹{viewProfile.salary.basic_salary}</Typography></Box>
+                      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+                        <Stack spacing={1.25}>
+                          {viewProfile.salary.template_name && (
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                              <Typography variant="body2" color="text.secondary">Salary Structure:</Typography>
+                              <Typography variant="body2" fontWeight={700} sx={{ textAlign: 'right' }}>{viewProfile.salary.template_name}</Typography>
+                            </Box>
+                          )}
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                            <Typography variant="body2" color="text.secondary">Monthly Gross:</Typography>
+                            <Typography variant="body2" fontWeight={700} color="success.main">
+                              ₹{Number(viewProfile.salary.gross_salary ?? viewProfile.salary.basic_salary ?? 0).toLocaleString('en-IN')}
+                            </Typography>
+                          </Box>
+                          {Number(viewProfile.salary.basic_salary || 0) > 0 && (
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                              <Typography variant="body2" color="text.secondary">Basic Salary:</Typography>
+                              <Typography variant="body2" fontWeight={700}>
+                                ₹{Number(viewProfile.salary.basic_salary).toLocaleString('en-IN')}
+                              </Typography>
+                            </Box>
+                          )}
+                          {Number(viewProfile.salary.ctc || 0) > 0 && (
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                              <Typography variant="body2" color="text.secondary">Annual CTC:</Typography>
+                              <Typography variant="body2" fontWeight={600}>
+                                ₹{Number(viewProfile.salary.ctc).toLocaleString('en-IN')}
+                              </Typography>
+                            </Box>
+                          )}
+                          {Array.isArray(viewProfile.salary.components) && viewProfile.salary.components.length > 0 && (
+                            <>
+                              <Divider />
+                              <Typography variant="caption" fontWeight={700} color="text.secondary">
+                                Salary Components
+                              </Typography>
+                              {viewProfile.salary.components.map((comp) => (
+                                <Box key={comp.component_id || comp.component_code} sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                                  <Typography variant="caption" color={comp.component_type === 'deduction' ? 'error.main' : 'text.secondary'}>
+                                    {comp.component_name} ({comp.component_type === 'deduction' ? 'Deduction' : 'Earning'}):
+                                  </Typography>
+                                  <Typography variant="caption" fontWeight={700} color={comp.component_type === 'deduction' ? 'error.main' : 'text.primary'}>
+                                    {comp.component_type === 'deduction' ? '-' : ''}₹{Number(comp.amount || 0).toLocaleString('en-IN')}
+                                  </Typography>
+                                </Box>
+                              ))}
+                            </>
+                          )}
                           <Divider />
-                          <Typography variant="caption" color="text.secondary">Effective from: {new Date(viewProfile.salary.effective_from).toLocaleDateString()}</Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            Effective from: {viewProfile.salary.effective_from ? new Date(viewProfile.salary.effective_from).toLocaleDateString() : 'N/A'}
+                          </Typography>
                         </Stack>
                       </Paper>
                     ) : <Typography color="text.secondary">No salary pattern set</Typography>}
@@ -1118,11 +1195,38 @@ export default function EmployeeManagement() {
                   <Grid item xs={12} md={6}>
                     <Typography variant="subtitle2" color="primary" gutterBottom fontWeight={700}>Shift Details</Typography>
                     {viewProfile.shift ? (
-                      <Paper variant="outlined" sx={{ p: 2 }}>
-                        <Stack spacing={1}>
-                          <Box sx={{ display: 'flex', justifyContent: 'space-between' }}><Typography variant="body2">Shift Name:</Typography><Typography variant="body2" fontWeight={700}>{viewProfile.shift.name}</Typography></Box>
-                          <Box sx={{ display: 'flex', justifyContent: 'space-between' }}><Typography variant="body2">Timings:</Typography><Typography variant="body2" fontWeight={700}>{viewProfile.shift.start_time} - {viewProfile.shift.end_time}</Typography></Box>
-                          <Box sx={{ display: 'flex', justifyContent: 'space-between' }}><Typography variant="body2">Working Days:</Typography><Typography variant="body2" sx={{ textAlign: 'right', fontSize: '0.75rem' }} fontWeight={600}>{Array.isArray(viewProfile.shift.working_days) ? viewProfile.shift.working_days.join(', ') : viewProfile.shift.working_days}</Typography></Box>
+                      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+                        <Stack spacing={1.25}>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                            <Typography variant="body2" color="text.secondary">Shift Name:</Typography>
+                            <Typography variant="body2" fontWeight={700} sx={{ textAlign: 'right' }}>{viewProfile.shift.name}</Typography>
+                          </Box>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                            <Typography variant="body2" color="text.secondary">Timings:</Typography>
+                            <Typography variant="body2" fontWeight={700} sx={{ textAlign: 'right' }}>
+                              {viewProfile.shift.start_time} - {viewProfile.shift.end_time}
+                            </Typography>
+                          </Box>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, alignItems: 'flex-start' }}>
+                            <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>Working Days:</Typography>
+                            <Typography variant="body2" sx={{ textAlign: 'right', fontSize: '0.78rem' }} fontWeight={600}>
+                              {Array.isArray(viewProfile.shift.working_days) ? viewProfile.shift.working_days.join(', ') : viewProfile.shift.working_days}
+                            </Typography>
+                          </Box>
+                          {viewProfile.shift.grace_period_minutes != null && (
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                              <Typography variant="body2" color="text.secondary">Grace Period:</Typography>
+                              <Typography variant="body2" fontWeight={600}>{viewProfile.shift.grace_period_minutes} mins</Typography>
+                            </Box>
+                          )}
+                          {(viewProfile.shift.min_full_day_hours != null || viewProfile.shift.min_half_day_hours != null) && (
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                              <Typography variant="body2" color="text.secondary">Min Hours (Full / Half):</Typography>
+                              <Typography variant="body2" fontWeight={600}>
+                                {viewProfile.shift.min_full_day_hours ?? 8}h / {viewProfile.shift.min_half_day_hours ?? 4}h
+                              </Typography>
+                            </Box>
+                          )}
                         </Stack>
                       </Paper>
                     ) : <Typography color="text.secondary">No shift assigned</Typography>}

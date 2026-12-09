@@ -87,6 +87,96 @@ export async function getEmployeeSalaryAssignment(employeeId, companyId, periodE
   return result.rows[0] ?? null;
 }
 
+/**
+ * Resolve an employee's active salary assignment + components (with legacy salary_structures fallback)
+ * for admin profile / overview display without duplicating formula logic.
+ */
+export async function getEmployeeSalarySummary(employeeId, companyId, asOfDate = new Date()) {
+  const dateStr = typeof asOfDate === 'string'
+    ? asOfDate.slice(0, 10)
+    : asOfDate.toISOString().slice(0, 10);
+
+  let assignmentResult = await query(
+    `SELECT esa.*, sst.template_name, sst.description AS template_description
+     FROM employee_salary_assignments esa
+     JOIN salary_structure_templates sst ON esa.template_id = sst.id
+     WHERE esa.employee_id = $1
+       AND ($2::int IS NULL OR esa.company_id = $2)
+       AND esa.salary_status = 'active'
+       AND esa.effective_from <= $3
+       AND (esa.effective_to IS NULL OR esa.effective_to >= $3)
+     ORDER BY esa.effective_from DESC
+     LIMIT 1`,
+    [employeeId, companyId || null, dateStr],
+  );
+
+  // If no assignment covers today yet (e.g. future effective_from), pick latest active assignment
+  if (!assignmentResult.rows.length) {
+    assignmentResult = await query(
+      `SELECT esa.*, sst.template_name, sst.description AS template_description
+       FROM employee_salary_assignments esa
+       JOIN salary_structure_templates sst ON esa.template_id = sst.id
+       WHERE esa.employee_id = $1
+         AND ($2::int IS NULL OR esa.company_id = $2)
+         AND esa.salary_status = 'active'
+       ORDER BY esa.effective_from DESC
+       LIMIT 1`,
+      [employeeId, companyId || null],
+    );
+  }
+
+  const assignment = assignmentResult.rows[0];
+  if (assignment) {
+    const rawComponents = await getTemplateComponents(assignment.template_id, assignment.company_id);
+    const context = {
+      ctc: Number(assignment.ctc || 0),
+      gross: Number(assignment.gross_salary || 0),
+      gross_salary: Number(assignment.gross_salary || 0),
+    };
+    const components = resolveAllComponents(rawComponents, context);
+    const basicComp = components.find((c) => c.component_code?.toLowerCase() === 'basic');
+    const resolvedEarningsGross = components
+      .filter((c) => c.component_type === 'earning')
+      .reduce((sum, c) => sum + Number(c.amount || 0), 0);
+
+    return {
+      source: 'assignment',
+      id: assignment.id,
+      template_id: assignment.template_id,
+      template_name: assignment.template_name,
+      template_description: assignment.template_description || null,
+      ctc: Number(assignment.ctc || 0),
+      gross_salary: Number(assignment.gross_salary || resolvedEarningsGross || 0),
+      basic_salary: Number(basicComp?.amount ?? 0),
+      payment_type: assignment.payment_type || 'bank_transfer',
+      effective_from: assignment.effective_from,
+      effective_to: assignment.effective_to,
+      components,
+    };
+  }
+
+  const legacyResult = await query(
+    `SELECT *
+     FROM salary_structures
+     WHERE employee_id = $1 AND ($2::int IS NULL OR company_id = $2) AND is_active = true
+     ORDER BY effective_from DESC
+     LIMIT 1`,
+    [employeeId, companyId || null],
+  );
+
+  const legacy = legacyResult.rows[0];
+  if (!legacy) return null;
+
+  return {
+    ...legacy,
+    source: 'legacy',
+    basic_salary: Number(legacy.basic_salary || 0),
+    gross_salary: Number(legacy.basic_salary || 0),
+    ctc: Number(legacy.basic_salary || 0) * 12,
+    components: [],
+  };
+}
+
 async function getTemplateComponents(templateId, companyId) {
   const result = await query(
     `SELECT

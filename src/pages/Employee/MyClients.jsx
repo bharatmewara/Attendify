@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import {
   Alert,
   Box,
@@ -42,6 +42,7 @@ import {
 } from '@mui/icons-material';
 import { API_BASE_URL, apiRequest } from '../../lib/api';
 import { exportRowsToCsv } from '../../utils/fileExports';
+import TopScrollTableContainer from '../../components/TopScrollTableContainer';
 
 const uploadsBaseUrl = API_BASE_URL.replace(/\/api\/?$/, '');
 
@@ -122,96 +123,7 @@ function RowActions({ row, onView }) {
   );
 }
 
-// Dual-scrollbar container with dynamic width synchronization
-function TopScrollTableContainer({ children, sx = {}, containerSx = {} }) {
-  const topRef = useRef(null);
-  const bodyRef = useRef(null);
-  const topSpacerRef = useRef(null);
-
-  const syncFromTop = () => {
-    if (bodyRef.current && topRef.current) {
-      bodyRef.current.scrollLeft = topRef.current.scrollLeft;
-    }
-  };
-  const syncFromBody = () => {
-    if (topRef.current && bodyRef.current) {
-      topRef.current.scrollLeft = bodyRef.current.scrollLeft;
-    }
-  };
-
-  useEffect(() => {
-    const updateWidth = () => {
-      if (bodyRef.current && topSpacerRef.current) {
-        topSpacerRef.current.style.width = `${bodyRef.current.scrollWidth}px`;
-      }
-    };
-    updateWidth();
-    const timer = setTimeout(updateWidth, 120);
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateWidth) : null;
-    if (ro && bodyRef.current) {
-      ro.observe(bodyRef.current);
-      if (bodyRef.current.firstElementChild) {
-        ro.observe(bodyRef.current.firstElementChild);
-      }
-    }
-    window.addEventListener('resize', updateWidth);
-    return () => {
-      clearTimeout(timer);
-      if (ro) ro.disconnect();
-      window.removeEventListener('resize', updateWidth);
-    };
-  }, [children]);
-
-  return (
-    <Box sx={{ position: 'relative', width: '100%', ...containerSx }}>
-      <Box
-        ref={topRef}
-        onScroll={syncFromTop}
-        sx={{
-          overflowX: 'auto',
-          overflowY: 'hidden',
-          height: 12,
-          mb: '-1px',
-          scrollbarWidth: 'thin',
-          scrollbarColor: '#94A3B8 #F1F5F9',
-          '&::-webkit-scrollbar': { height: 8 },
-          '&::-webkit-scrollbar-track': { bgcolor: '#F1F5F9', borderRadius: 4 },
-          '&::-webkit-scrollbar-thumb': { bgcolor: '#94A3B8', borderRadius: 4, '&:hover': { bgcolor: '#64748B' } },
-        }}
-      >
-        <Box ref={topSpacerRef} sx={{ height: 1, minWidth: '100%' }} />
-      </Box>
-
-      <TableContainer
-        component={Paper}
-        variant="outlined"
-        ref={bodyRef}
-        onScroll={syncFromBody}
-        sx={{
-          borderRadius: 2,
-          overflowX: 'auto',
-          width: '100%',
-          scrollbarWidth: 'thin',
-          scrollbarColor: '#94A3B8 #F1F5F9',
-          '& .MuiTableHead-root .MuiTableRow-root': { position: 'sticky', top: 0, zIndex: 4 },
-          '& .MuiTableHead-root .MuiTableCell-root': {
-            position: 'sticky',
-            top: 0,
-            bgcolor: '#F8FAFC',
-            zIndex: 4,
-            boxShadow: 'inset 0 -2px 0 #E2E8F0',
-          },
-          '&::-webkit-scrollbar': { height: 8 },
-          '&::-webkit-scrollbar-track': { bgcolor: '#F1F5F9' },
-          '&::-webkit-scrollbar-thumb': { bgcolor: '#94A3B8', borderRadius: 4, '&:hover': { bgcolor: '#64748B' } },
-          ...sx,
-        }}
-      >
-        {children}
-      </TableContainer>
-    </Box>
-  );
-}
+// GST helpers
 
 export default function MyClients() {
   const [clients,           setClients]           = useState([]);
@@ -446,8 +358,8 @@ export default function MyClients() {
                   {clients.map((row) => {
                     const isExpanded = Boolean(expandedRows[row.client_key]);
                     return (
-                      <>
-                        <TableRow key={row.client_key} hover sx={{ '& > *': { borderBottom: isExpanded ? 'unset' : undefined } }}>
+                      <Fragment key={row.client_key}>
+                        <TableRow hover sx={{ '& > *': { borderBottom: isExpanded ? 'unset' : undefined } }}>
                           <TableCell sx={{ position: 'sticky', left: 0, zIndex: 3, bgcolor: '#FFFFFF' }}>
                             <IconButton size="small" onClick={() => toggleExpand(row.client_key)}>
                               {isExpanded ? <KeyboardArrowUp fontSize="small" /> : <KeyboardArrowDown fontSize="small" />}
@@ -522,13 +434,14 @@ export default function MyClients() {
                                   border: '1px solid #E2E8F0',
                                   boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
                                   position: 'sticky',
-                                  left: 12,
-                                  width: 'fit-content',
-                                  maxWidth: {
-                                    xs: 'calc(100vw - 32px)',
-                                    sm: 'calc(100vw - 48px)',
-                                    md: 'calc(100vw - 280px)',
+                                  left: 16,
+                                  width: {
+                                    xs: 'calc(100vw - 56px)',
+                                    sm: 'calc(100vw - 80px)',
+                                    md: 'calc(100vw - 360px)',
                                   },
+                                  maxWidth: '100%',
+                                  overflow: 'hidden',
                                   boxSizing: 'border-box',
                                 }}
                               >
@@ -633,7 +546,7 @@ export default function MyClients() {
                             </Collapse>
                           </TableCell>
                         </TableRow>
-                      </>
+                      </Fragment>
                     );
                   })}
 

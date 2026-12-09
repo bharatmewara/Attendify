@@ -51,6 +51,8 @@ export default function HRDocuments() {
   const [companyForm, setCompanyForm] = useState({
     company_name: '',
     logo: null,
+    topbar_logo: null,
+    remove_topbar_logo: false,
     address: '',
     tel_no: '',
     phone: '',
@@ -59,6 +61,7 @@ export default function HRDocuments() {
     website: '',
   });
   const logoRef = useRef(null);
+  const topbarLogoRef = useRef(null);
   const [hrDocuments, setHrDocuments] = useState([]);
   const [employeeDocuments, setEmployeeDocuments] = useState([]);
 
@@ -98,6 +101,8 @@ const loadData = async () => {
       setCompanyForm({
         company_name: companyData.company_name || '',
         logo: null, // Reset for upload
+        topbar_logo: null,
+        remove_topbar_logo: false,
         address: companyData.address || '',
         tel_no: companyData.tel_no || '',
         phone: companyData.phone || '',
@@ -397,13 +402,13 @@ useEffect(() => {
               {company ? (
                 <Card variant="outlined" sx={{ p: 3, borderRadius: 2 }}>
                   <Grid container spacing={3}>
-                    <Grid item xs={12} sm={6}>
+                    <Grid item xs={12} sm={6} md={4}>
                       <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 1 }}>
-                        Company Logo
+                        Company Logo (200 × 200 px)
                       </Typography>
                       {company.logo ? (
                         <Box sx={{ width: 120, height: 120, borderRadius: 2, overflow: 'hidden', border: 2, borderColor: 'grey.200' }}>
-                          <img src={company.logo.startsWith('http') ? company.logo : `http://localhost:4000${company.logo}`} alt="Company logo" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          <img src={company.logo.startsWith('http') ? company.logo : `${API_BASE_URL.replace(/\/api\/?$/, '')}${company.logo}`} alt="Company logo" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         </Box>
                       ) : (
                         <Paper sx={{ width: 120, height: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', bgcolor: 'grey.100' }}>
@@ -411,7 +416,21 @@ useEffect(() => {
                         </Paper>
                       )}
                     </Grid>
-                    <Grid item xs={12} sm={6}>
+                    <Grid item xs={12} sm={6} md={4}>
+                      <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 1 }}>
+                        Header Brand Image (400 × 80 px)
+                      </Typography>
+                      {company.topbar_logo ? (
+                        <Box sx={{ width: 240, height: 48, borderRadius: 2, overflow: 'hidden', border: 2, borderColor: 'grey.200', bgcolor: '#FFFFFF', display: 'flex', alignItems: 'center', px: 1 }}>
+                          <img src={company.topbar_logo.startsWith('http') ? company.topbar_logo : `${API_BASE_URL.replace(/\/api\/?$/, '')}${company.topbar_logo}`} alt="Header brand" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+                        </Box>
+                      ) : (
+                        <Paper sx={{ width: 240, height: 48, display: 'flex', alignItems: 'center', justifyContent: 'center', bgcolor: 'grey.100', borderRadius: 2 }}>
+                          <Typography variant="caption" color="text.secondary">400 × 80 px</Typography>
+                        </Paper>
+                      )}
+                    </Grid>
+                    <Grid item xs={12} md={4}>
                       <Typography variant="h6" fontWeight={600} sx={{ mb: 1 }}>
                         {company.company_name}
                       </Typography>
@@ -461,9 +480,12 @@ useEffect(() => {
                   onChange={(e) => setCompanyForm({ ...companyForm, company_name: e.target.value })}
                 />
               </Grid>
-              <Grid item xs={12}>
-                <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 1 }}>
+              <Grid item xs={12} md={6}>
+                <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 0.5 }}>
                   Company Logo
+                </Typography>
+                <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+                  Recommended resolution: 200 × 200 px
                 </Typography>
                 <Button
                   variant="outlined"
@@ -483,6 +505,48 @@ useEffect(() => {
                 {companyForm.logo && (
                   <Typography variant="caption" color="success.main">
                     {companyForm.logo.name}
+                  </Typography>
+                )}
+              </Grid>
+              <Grid item xs={12} md={6}>
+                <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 0.5 }}>
+                  Header Brand Image
+                </Typography>
+                <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+                  Recommended resolution: 400 × 80 px
+                </Typography>
+                <Button
+                  variant="outlined"
+                  component="label"
+                  startIcon={<Image />}
+                  sx={{ mr: 1.5 }}
+                >
+                  Choose Image (400 × 80 px)
+                  <input
+                    ref={topbarLogoRef}
+                    hidden
+                    accept="image/*"
+                    type="file"
+                    onChange={(e) => setCompanyForm({ ...companyForm, topbar_logo: e.target.files[0], remove_topbar_logo: false })}
+                  />
+                </Button>
+                {(company?.topbar_logo && !companyForm.remove_topbar_logo && !companyForm.topbar_logo) && (
+                  <Button
+                    size="small"
+                    color="error"
+                    onClick={() => setCompanyForm({ ...companyForm, topbar_logo: null, remove_topbar_logo: true })}
+                  >
+                    Remove
+                  </Button>
+                )}
+                {companyForm.topbar_logo && (
+                  <Typography variant="caption" color="success.main" display="block" sx={{ mt: 0.5 }}>
+                    {companyForm.topbar_logo.name}
+                  </Typography>
+                )}
+                {companyForm.remove_topbar_logo && (
+                  <Typography variant="caption" color="warning.main" display="block" sx={{ mt: 0.5 }}>
+                    Will be removed on save
                   </Typography>
                 )}
               </Grid>
@@ -554,11 +618,17 @@ useEffect(() => {
               formData.append('notification_emails', companyForm.notification_emails || '');
               if (companyForm.website) formData.append('website', companyForm.website);
               if (companyForm.logo) formData.append('logo', companyForm.logo);
+              if (companyForm.topbar_logo) {
+                formData.append('topbar_logo', companyForm.topbar_logo);
+              } else if (companyForm.remove_topbar_logo) {
+                formData.append('topbar_logo', '');
+              }
 
-              await apiRequest('/organization/companies', {
+              const updatedCompany = await apiRequest('/organization/companies', {
                 method: 'PATCH',
                 body: formData,
               });
+              window.dispatchEvent(new CustomEvent('companyProfileUpdated', { detail: updatedCompany }));
               setMessage({ type: 'success', text: 'Company details updated successfully!' });
               setOpenCompanyForm(false);
               loadData();

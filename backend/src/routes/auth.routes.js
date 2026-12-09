@@ -105,7 +105,7 @@ router.get('/me', authenticate, async (req, res) => {
     const result = await query(
       `SELECT u.*, COALESCE(e.company_id, u.company_id) AS company_id, e.first_name, e.last_name, e.employee_code, c.company_name
        FROM users u
-       LEFT JOIN employees e ON u.id = e.user_id
+       LEFT JOIN employees e ON u.id = e.user_id AND e.deleted_at IS NULL
        LEFT JOIN companies c ON COALESCE(e.company_id, u.company_id) = c.id
        WHERE u.id = $1`,
       [req.user.id]

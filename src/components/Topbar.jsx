@@ -3,6 +3,7 @@ import { AppBar, Avatar, Box, Button, InputAdornment, MenuItem, Stack, TextField
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { API_BASE_URL } from '../lib/api';
 import NotificationBell from './NotificationBell';
 
 const ROLE_QUICK_ROUTES = {
@@ -26,7 +27,7 @@ const ROLE_QUICK_ROUTES = {
   ],
 };
 
-const Topbar = ({ title, subtitle }) => {
+const Topbar = ({ companyProfile }) => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [searchText, setSearchText] = useState('');
@@ -37,7 +38,14 @@ const Topbar = ({ title, subtitle }) => {
   };
 
   const displayName = user?.full_name || [user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.email || 'User';
-  const roleLabel = user?.designation_title || (user?.role === 'company_admin' ? 'Company Admin' : user?.role === 'super_admin' ? 'Super Admin' : 'Employee');
+  const roleLabel = user?.role === 'employee'
+    ? (user?.employee_code || user?.designation_title || 'Employee')
+    : (user?.designation_title || (user?.role === 'company_admin' ? 'Company Admin' : user?.role === 'super_admin' ? 'Super Admin' : 'Employee'));
+
+  const apiOrigin = API_BASE_URL.replace(/\/api\/?$/, '');
+  const topbarLogoSrc = companyProfile?.topbar_logo
+    ? (companyProfile.topbar_logo.startsWith('http') ? companyProfile.topbar_logo : `${apiOrigin}${companyProfile.topbar_logo}`)
+    : '';
 
   const quickRoutes = useMemo(() => ROLE_QUICK_ROUTES[user?.role] || [], [user?.role]);
   const matchingRoutes = useMemo(() => {
@@ -121,17 +129,18 @@ const Topbar = ({ title, subtitle }) => {
               </Box>
             )}
           </Box>
-          {title && user?.role !== 'employee' ? (
-            <Box sx={{ display: { xs: 'none', lg: 'block' }, minWidth: 0 }}>
-              <Typography variant="subtitle1" fontWeight={700} noWrap sx={{ color: '#0F172A', lineHeight: 1.2 }}>
-                {title}
-              </Typography>
-              {subtitle ? (
-                <Typography variant="caption" color="text.secondary" noWrap display="block">
-                  {subtitle}
-                </Typography>
-              ) : null}
-            </Box>
+          {topbarLogoSrc ? (
+            <Box
+              component="img"
+              src={topbarLogoSrc}
+              alt={companyProfile?.company_name || 'Company Logo'}
+              sx={{
+                display: { xs: 'none', sm: 'block' },
+                height: 42,
+                maxWidth: { sm: 200, lg: 260 },
+                objectFit: 'contain',
+              }}
+            />
           ) : null}
         </Stack>
 

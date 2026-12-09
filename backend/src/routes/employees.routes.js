@@ -6,6 +6,7 @@ import { authenticate, authorize, requireCompanyContext, tenantIsolation } from 
 import { logAudit } from '../utils/audit.js';
 import { sendEmail } from '../utils/email.js';
 import { config } from '../config.js';
+import { getEmployeeSalarySummary } from '../services/payrollEngine.js';
 
 const router = express.Router();
 
@@ -30,11 +31,29 @@ router.get('/', authenticate, tenantIsolation, async (req, res) => {
       SELECT 
         e.id, e.employee_code, e.first_name, e.last_name, e.phone, e.joining_date, 
         e.employment_type, e.status, e.department_id, e.designation_id,
-        u.email, u.is_active, d.name as department_name, des.title as designation_title
+        u.email, u.is_active, d.name as department_name, des.title as designation_title,
+        sh.name AS shift_name, sh.start_time AS shift_start_time, sh.end_time AS shift_end_time,
+        sal.template_name AS salary_template_name, sal.gross_salary AS gross_salary, sal.ctc AS ctc
       FROM employees e
       JOIN users u ON e.user_id = u.id
       LEFT JOIN departments d ON e.department_id = d.id
       LEFT JOIN designations des ON e.designation_id = des.id
+      LEFT JOIN LATERAL (
+        SELECT s.name, s.start_time, s.end_time
+        FROM employee_shifts es
+        JOIN shifts s ON es.shift_id = s.id
+        WHERE es.employee_id = e.id AND (es.effective_to IS NULL OR es.effective_to >= CURRENT_DATE)
+        ORDER BY es.effective_from DESC
+        LIMIT 1
+      ) sh ON true
+      LEFT JOIN LATERAL (
+        SELECT sst.template_name, esa.gross_salary, esa.ctc
+        FROM employee_salary_assignments esa
+        JOIN salary_structure_templates sst ON esa.template_id = sst.id
+        WHERE esa.employee_id = e.id AND esa.company_id = e.company_id AND esa.salary_status = 'active'
+        ORDER BY esa.effective_from DESC
+        LIMIT 1
+      ) sal ON true
       WHERE ($1::int IS NULL OR e.company_id = $1)
         AND e.deleted_at IS NULL
         ${activeOnly ? "AND e.status = 'active' AND u.is_active = true" : ''}
@@ -156,7 +175,7 @@ router.get('/:id/profile', authenticate, tenantIsolation, async (req, res) => {
   try {
     const employeeResult = await query(
       `SELECT 
-        e.id, e.user_id, e.employee_code, e.first_name, e.last_name, e.date_of_birth, e.gender, 
+        e.id, e.user_id, e.company_id, e.employee_code, e.first_name, e.last_name, e.date_of_birth, e.gender, 
         e.phone, e.emergency_contact, e.emergency_contact_name, e.address, 
         e.city, e.state, e.country, e.postal_code, e.department_id, e.designation_id, 
         e.manager_id, e.joining_date, e.employment_type, e.status, 
@@ -245,7 +264,8 @@ router.get('/:id/profile', authenticate, tenantIsolation, async (req, res) => {
           [employee.id],
         ),
         query(
-          `SELECT es.*, s.name, s.start_time, s.end_time, s.working_days, s.grace_period_minutes
+          `SELECT es.*, s.name, s.start_time, s.end_time, s.working_days, s.grace_period_minutes,
+                  s.break_duration_minutes, s.min_full_day_hours, s.min_half_day_hours, s.shift_type
            FROM employee_shifts es
            JOIN shifts s ON es.shift_id = s.id
            WHERE es.employee_id = $1 AND (es.effective_to IS NULL OR es.effective_to >= CURRENT_DATE)
@@ -253,14 +273,7 @@ router.get('/:id/profile', authenticate, tenantIsolation, async (req, res) => {
            LIMIT 1`,
           [employee.id],
         ),
-        query(
-          `SELECT *
-           FROM salary_structures
-           WHERE employee_id = $1 AND is_active = true
-           ORDER BY effective_from DESC
-           LIMIT 1`,
-          [employee.id],
-        ),
+        getEmployeeSalarySummary(employee.id, employee.company_id || req.companyId),
       ]);
 
     const attRow = attendanceSummary.rows[0] || { present_count: 0, absent_count: 0, half_day_count: 0, leave_count: 0, total_records: 0, total_late_minutes: 0 };
@@ -286,7 +299,7 @@ router.get('/:id/profile', authenticate, tenantIsolation, async (req, res) => {
       documents: documents.rows,
       assets: assets.rows,
       shift: shift.rows[0] || null,
-      salary: salary.rows[0] || null,
+      salary: salary || null,
     });
   } catch (error) {
     return res.status(500).json({ message: error.message });

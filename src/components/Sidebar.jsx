@@ -298,50 +298,6 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
           );
         })}
       </List>
-
-      {/* Bottom Decorative Purple Wave Footer */}
-      <Box
-        sx={{
-          position: 'relative',
-          height: 76,
-          flexShrink: 0,
-          mt: 'auto',
-          overflow: 'hidden',
-          pointerEvents: 'none',
-        }}
-      >
-        <Box
-          component="svg"
-          viewBox="0 0 280 80"
-          preserveAspectRatio="none"
-          sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
-        >
-          <defs>
-            <linearGradient id="sidebarWaveGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#6D28D9" />
-              <stop offset="60%" stopColor="#4F46E5" />
-              <stop offset="100%" stopColor="#3B82F6" />
-            </linearGradient>
-          </defs>
-          <path d="M0,36 C65,12 135,54 280,10 L280,80 L0,80 Z" fill="url(#sidebarWaveGrad)" />
-          <path d="M0,52 C95,28 180,68 280,30 L280,80 L0,80 Z" fill="rgba(255,255,255,0.12)" />
-        </Box>
-        <Typography
-          variant="caption"
-          sx={{
-            position: 'relative',
-            zIndex: 1,
-            color: '#FFFFFF',
-            fontWeight: 700,
-            letterSpacing: '0.03em',
-            display: 'block',
-            pt: 4.75,
-            pl: 2.5,
-          }}
-        >
-          Grow Together
-        </Typography>
-      </Box>
     </Box>
   );
 

@@ -20,7 +20,7 @@ if (!fs.existsSync(signaturesDir)) fs.mkdirSync(signaturesDir, { recursive: true
 
 const companyStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    if (file.fieldname === 'logo') {
+    if (file.fieldname === 'logo' || file.fieldname === 'topbar_logo') {
       cb(null, logosDir);
     } else if (file.fieldname === 'kyc') {
       cb(null, kycDir);

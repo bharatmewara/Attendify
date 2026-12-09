@@ -110,7 +110,7 @@ router.get('/companies', authenticate, tenantIsolation, async (req, res) => {
       return res.status(400).json({ message: 'Company context required' });
     }
   const result = await query(`
-      SELECT id, company_name, COALESCE(logo, '') as logo, COALESCE(address, '') as address, COALESCE(tel_no, '') as tel_no, COALESCE(phone, '') as phone, email, COALESCE(notification_emails, '') as notification_emails, COALESCE(website, '') as website, COALESCE(industry, '') as industry, subscription_status,
+      SELECT id, company_name, COALESCE(logo, '') as logo, COALESCE(topbar_logo, '') as topbar_logo, COALESCE(address, '') as address, COALESCE(tel_no, '') as tel_no, COALESCE(phone, '') as phone, email, COALESCE(notification_emails, '') as notification_emails, COALESCE(website, '') as website, COALESCE(industry, '') as industry, subscription_status,
       COALESCE(company_seal_url, '') as company_seal_url, COALESCE(authorized_signature_url, '') as authorized_signature_url
       FROM companies 
       WHERE id = $1
@@ -133,12 +133,14 @@ router.patch(
   requireCompanyContext,
   uploadCompany.fields([
     { name: 'logo', maxCount: 1 },
+    { name: 'topbar_logo', maxCount: 1 },
     { name: 'company_seal', maxCount: 1 },
     { name: 'authorized_signature', maxCount: 1 },
   ]),
   async (req, res) => {
     const { company_name, address, tel_no, phone, email, notification_emails, website } = req.body;
     let logo = null;
+    let topbarLogo = null;
     let companySeal = null;
     let authSig = null;
 
@@ -150,6 +152,14 @@ router.patch(
         logo = `/uploads/logos/${req.file.filename}`;
       } else if (req.body.logo !== undefined) {
         logo = req.body.logo;
+      }
+
+      if (req.files?.topbar_logo?.[0]) {
+        topbarLogo = `/uploads/logos/${req.files.topbar_logo[0].filename}`;
+      } else if (req.file?.fieldname === 'topbar_logo') {
+        topbarLogo = `/uploads/logos/${req.file.filename}`;
+      } else if (req.body.topbar_logo !== undefined) {
+        topbarLogo = req.body.topbar_logo;
       }
 
       if (req.files?.company_seal?.[0]) {
@@ -211,6 +221,11 @@ router.patch(
       if (logo !== null) {
         fields.push(`logo = $${paramIndex}`);
         values.push(logo);
+        paramIndex++;
+      }
+      if (topbarLogo !== null) {
+        fields.push(`topbar_logo = $${paramIndex}`);
+        values.push(topbarLogo);
         paramIndex++;
       }
       if (companySeal !== null) {

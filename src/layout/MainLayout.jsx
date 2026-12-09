@@ -1,24 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Box, IconButton, Typography } from '@mui/material';
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
-import { Outlet, useLocation } from 'react-router-dom';
+import { Outlet } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import Topbar from '../components/Topbar';
-import { moduleCatalog, panelCatalog } from '../config/saas';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-
-const titleMap = {
-  '/app/dashboard': {
-    title: 'SaaS Command Dashboard',
-    subtitle: 'Cross-module visibility for attendance, payroll, and HR operations',
-  },
-};
 
 const MainLayout = () => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [companyProfile, setCompanyProfile] = useState(null);
-  const location = useLocation();
   const { user } = useAuth();
 
   useEffect(() => {
@@ -35,41 +26,24 @@ const MainLayout = () => {
       }
     };
     loadCompanyProfile();
-  }, [user]);
 
-  const pageMeta = useMemo(() => {
-    if (titleMap[location.pathname]) {
-      if (user?.role === 'company_admin' || user?.role === 'employee') {
-        return {
-          title: `${user.company_name || 'Company'} Workspace`,
-          subtitle: user.role === 'company_admin' ? 'Company operations dashboard' : 'Employee self-service dashboard',
-        };
+    const handleProfileUpdated = (event) => {
+      if (event?.detail) {
+        setCompanyProfile((prev) => ({ ...(prev || {}), ...event.detail }));
+      } else {
+        loadCompanyProfile();
       }
-      return titleMap[location.pathname];
-    }
-
-    const module = moduleCatalog.find((item) => location.pathname.endsWith(`/modules/${item.key}`));
-    if (module) {
-      return { title: module.name, subtitle: 'Module workspace' };
-    }
-
-    const panel = panelCatalog.find((item) => location.pathname.endsWith(`/panels/${item.key}`));
-    if (panel) {
-      return { title: panel.title, subtitle: panel.subtitle };
-    }
-
-    return {
-      title: user?.company_name ? `${user.company_name} Workspace` : 'Attendify Pro',
-      subtitle: user?.company_name ? 'Company-branded operations workspace' : 'Workforce operations platform',
     };
-  }, [location.pathname, user]);
+    window.addEventListener('companyProfileUpdated', handleProfileUpdated);
+    return () => window.removeEventListener('companyProfileUpdated', handleProfileUpdated);
+  }, [user]);
 
   return (
     <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: '#F4F6FB' }}>
       <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} companyProfile={companyProfile} />
-      <Box component="main" sx={{ flexGrow: 1, minWidth: 0 }}>
+      <Box component="main" sx={{ flexGrow: 1, minWidth: 0, overflowX: 'clip' }}>
         <Box sx={{ position: 'relative' }}>
-          <Topbar title={pageMeta.title} subtitle={pageMeta.subtitle} companyProfile={companyProfile} />
+          <Topbar companyProfile={companyProfile} />
           <IconButton
             onClick={() => setMobileOpen(true)}
             sx={{ position: 'absolute', top: 16, right: 16, display: { xs: 'inline-flex', md: 'none' } }}
