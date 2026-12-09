@@ -25,6 +25,7 @@ import {
   calculateAllEmployeeDeductions,
 } from '../src/services/deductionEngine.js';
 import payrollRouter from '../src/routes/payroll.routes.js';
+import { calculateEmployeePayroll } from '../src/services/payrollEngine.js';
 import { pool } from '../src/db.js';
 import { config } from '../src/config.js';
 
@@ -409,5 +410,143 @@ test('Admin Deduction Rule Creation, Preview, Deactivation & Employee Authorizat
     if (compId) await client.query('DELETE FROM companies WHERE id = $1', [compId]).catch(() => {});
     client.release();
     server.close();
+  }
+});
+
+test('Payroll Engine: Half-day, Leave/LWP, Absent & Hours deduct from contractual Gross Salary (not Total Salary), then Incentive adds', async () => {
+  const client = await pool.connect();
+  let compId = null;
+  let userId = null;
+  const tag = Date.now();
+  try {
+    // Clean up any stale test company from an aborted run
+    await client.query(`DELETE FROM companies WHERE company_code = 'GRSTEST'`).catch(() => {});
+
+    const compRes = await client.query(
+      `INSERT INTO companies (company_name, company_code, email, is_active)
+       VALUES ($1, $2, $3, true)
+       RETURNING id`,
+      [`Gross Basis Test Co ${tag}`, `GRSTEST_${tag}`, `gross_basis_${tag}@test.com`],
+    );
+    compId = compRes.rows[0].id;
+
+    const uRes = await client.query(
+      `INSERT INTO users (email, password_hash, role, company_id, is_active)
+       VALUES ($1, 'hash', 'employee', $2, true)
+       RETURNING id`,
+      [`gross_emp_${tag}@test.com`, compId],
+    );
+    userId = uRes.rows[0].id;
+
+    const empRes = await client.query(
+      `INSERT INTO employees (company_id, user_id, first_name, last_name, employee_code, status, joining_date)
+       VALUES ($1, $2, 'Gross', 'Tester', 'GRS-01', 'active', '2026-01-01')
+       RETURNING id`,
+      [compId, userId],
+    );
+    const empId = empRes.rows[0].id;
+
+    // Payroll settings: 25 working days, gross basis, 50% half-day
+    await client.query(
+      `INSERT INTO payroll_settings (
+         company_id, working_days_rule, lwp_salary_basis, lwp_divisor_type,
+         absent_deduction_enabled, absent_deduction_basis,
+         half_day_auto_apply, half_day_deduction_pct, half_day_deduction_basis
+       ) VALUES ($1, 25, 'gross', 'working_days', true, 'gross', true, 50, 'gross')`,
+      [compId],
+    );
+
+    // Salary structure: Basic 9000 + HRA 6000 = 15000 Gross
+    const basicComp = (await client.query(
+      `INSERT INTO salary_components (company_id, component_name, component_code, component_type, calculation_type, default_value, is_active)
+       VALUES ($1, 'Basic', 'BASIC', 'earning', 'fixed', 9000, true) RETURNING id`,
+      [compId],
+    )).rows[0].id;
+    const hraComp = (await client.query(
+      `INSERT INTO salary_components (company_id, component_name, component_code, component_type, calculation_type, default_value, is_active)
+       VALUES ($1, 'HRA', 'HRA', 'earning', 'fixed', 6000, true) RETURNING id`,
+      [compId],
+    )).rows[0].id;
+    const tplId = (await client.query(
+      `INSERT INTO salary_structure_templates (company_id, template_name, is_active)
+       VALUES ($1, 'Standard 15k', true) RETURNING id`,
+      [compId],
+    )).rows[0].id;
+    await client.query(
+      `INSERT INTO salary_template_components (template_id, component_id, sort_order, is_active)
+       VALUES ($1, $2, 1, true), ($1, $3, 2, true)`,
+      [tplId, basicComp, hraComp],
+    );
+    await client.query(
+      `INSERT INTO employee_salary_assignments (company_id, employee_id, template_id, effective_from, ctc, gross_salary, salary_status)
+       VALUES ($1, $2, $3, '2026-01-01', 180000, 15000, 'active')`,
+      [compId, empId, tplId],
+    );
+
+    // Approved Incentive = 5000 (Total Salary = 15000 + 5000 = 20000)
+    await client.query(
+      `INSERT INTO incentive_submissions (
+         company_id, employee_id, client_name, product_name, price, incentive_amount, status,
+         submitted_at, approved_at, performance_month, performance_year
+       ) VALUES ($1, $2, 'Demo Client', 'Plan', 25000, 5000, 'approved', '2026-11-10T10:00:00Z', '2026-11-11T10:00:00Z', 11, 2026)`,
+      [compId, empId],
+    );
+
+    // Unpaid leave type (1 day LWP)
+    const lwpTypeId = (await client.query(
+      `INSERT INTO leave_types (company_id, name, code, days_per_year, is_paid, is_active)
+       VALUES ($1, 'LWP', 'LWP', 0, false, true) RETURNING id`,
+      [compId],
+    )).rows[0].id;
+    await client.query(
+      `INSERT INTO leave_requests (employee_id, company_id, leave_type_id, start_date, end_date, total_days, charged_days, reason, status)
+       VALUES ($1, $2, $3, '2026-11-10', '2026-11-10', 1, 1, 'LWP test reason', 'approved')`,
+      [empId, compId, lwpTypeId],
+    );
+
+    // Attendance: 2 absent (Nov 11,12), 1 half_day (Nov 13), 60 late mins (Nov 14)
+    await client.query(
+      `INSERT INTO attendance_records (employee_id, company_id, work_date, status, late_minutes) VALUES
+       ($1, $2, '2026-11-11', 'absent', 0),
+       ($1, $2, '2026-11-12', 'absent', 0),
+       ($1, $2, '2026-11-13', 'half_day', 0),
+       ($1, $2, '2026-11-14', 'present', 60)`,
+      [empId, compId],
+    );
+
+    // Per-hour deduction policy (1 hour = dailyRate / 8 = 600 / 8 = 75, NOT 800 / 8 = 100)
+    await client.query(
+      `INSERT INTO deduction_policies (company_id, name, category, calculation_type, calculation_value, effective_from, is_active, automatic, approval_required)
+       VALUES ($1, 'Short Hours Deduction', 'other', 'per_hour', 0, '2026-11-01', true, true, false)`,
+      [compId],
+    );
+
+    const calc = await calculateEmployeePayroll({
+      employeeId: empId,
+      companyId: compId,
+      periodStart: '2026-11-01',
+      periodEnd: '2026-11-30',
+      workingDays: 25,
+    });
+
+    assert.equal(calc.success, true);
+    // Daily Rate MUST be 15000 / 25 = 600 (NOT 20000 / 25 = 800)
+    assert.equal(calc.reconciliation_snapshot.lwp_daily_rate, 600);
+
+    const byCode = Object.fromEntries(calc.deductions_snapshot.map((d) => [d.component_code, d.amount]));
+    assert.equal(byCode.LWP, 600);       // 1 * 600
+    assert.equal(byCode.ABSENT, 1200);   // 2 * 600
+    assert.equal(byCode.HALF_DAY, 300);  // 1 * 50% * 600
+    // Per-hour (1 hr * 600 / 8 = 75)
+    const hrDed = calc.deductions_snapshot.find((d) => d.component_name === 'Short Hours Deduction');
+    assert.equal(hrDed?.amount, 75);
+
+    assert.equal(calc.total_deductions, 2175); // 600 + 1200 + 300 + 75
+    assert.equal(calc.total_earnings, 20000);  // 15000 Gross + 5000 Incentive
+    assert.equal(calc.net_salary, 17825);      // (15000 - 2175) + 5000
+  } finally {
+    if (userId) await client.query('DELETE FROM users WHERE id = $1', [userId]).catch(() => {});
+    if (compId) await client.query('DELETE FROM companies WHERE id = $1', [compId]).catch(() => {});
+    client.release();
   }
 });

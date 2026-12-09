@@ -482,19 +482,37 @@ export async function calculateEmployeePayroll({
   );
   const basicEarned = basicEarnedComp ? basicEarnedComp.amount : roundMoney(basicMonthly * prorationRatio);
 
-  // Eligible salary for deductions = template gross excluding bonus/incentives unless overridden
+  // Variable pay (Incentives, Bonus, Overtime) is added to Total Earnings AFTER attendance,
+  // half-day, leave/LWP, and hours-based deductions — it must NEVER inflate Gross Salary for deductions.
+  const isVariableEarningComponent = (c) => {
+    const code = String(c.component_code || '').toUpperCase();
+    const name = String(c.component_name || '').toLowerCase();
+    return (
+      c.calculation_type === 'dynamic' ||
+      ['INCENTIVE', 'BONUS', 'OVERTIME', 'OT'].includes(code) ||
+      name.includes('incentive') ||
+      name.includes('target achievement') ||
+      name.includes('overtime')
+    );
+  };
+
   const eligibleSalary = roundMoney(
     proratedEarnings
-      .filter((c) => c.component_code !== 'INCENTIVE' && c.component_code !== 'BONUS' && c.component_code !== 'OVERTIME')
+      .filter((c) => !isVariableEarningComponent(c))
       .reduce((s, c) => s + c.amount, 0),
-  ) || grossSalary;
+  ) || roundMoney(grossSalary * prorationRatio);
+
+  // Contractual Gross Salary (before adding Incentive / Bonus / Overtime)
+  const baseGrossForDeductions = grossSalary > 0
+    ? roundMoney(grossSalary * prorationRatio)
+    : eligibleSalary;
 
   // 6. Run Centralized Deduction Engine
   const deductionResult = calculateAllEmployeeDeductions({
     employee,
     salaryContext: {
       basicSalary: basicEarned || basicMonthly,
-      grossSalary: totalEarnings || grossSalary,
+      grossSalary: baseGrossForDeductions,
       eligibleSalary,
       ctc,
     },
