@@ -355,7 +355,11 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
 
   // 4. Dynamic Attendance Numbers
   const attendanceSnapshot = data.attendance_snapshot || {};
+  const reconciliationSnapshot = data.reconciliation_snapshot || {};
   const workingDaysNum = data.working_days != null ? Number(data.working_days) : 26;
+  const absentDaysNum = data.absent_days != null
+    ? Number(data.absent_days)
+    : Number(reconciliationSnapshot.confirmed_absent_days ?? attendanceSnapshot.absent_days ?? 0);
   const daysPresentNum = data.present_days != null ? Number(data.present_days) : 0;
   const leaveDaysNum = data.unpaid_leave_days != null
     ? Number(data.unpaid_leave_days)
@@ -695,6 +699,7 @@ export default function PayslipDocument({ data = {}, company: initialCompany = n
               <DataRow label="Period Start" value={periodStart} />
               <DataRow label="Period End" value={periodEnd} />
               <DataRow label="Working Days" value={String(workingDaysNum)} />
+              <DataRow label="Absent" value={absentDaysNum > 0 ? `- ${absentDaysNum}` : '0'} />
               <DataRow label="Days Present" value={daysPresentNum.toFixed(2)} />
               <DataRow label="Leave Days" value={leaveDaysNum > 0 ? `- ${leaveDaysNum}` : '0'} />
               <DataRow label="Half Days" value={halfDaysNum > 0 ? `- ${halfDaysNum}` : '0'} />
