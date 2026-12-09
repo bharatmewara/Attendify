@@ -265,7 +265,8 @@ router.get('/:id/profile', authenticate, tenantIsolation, async (req, res) => {
         ),
         query(
           `SELECT es.*, s.name, s.start_time, s.end_time, s.working_days, s.grace_period_minutes,
-                  s.break_duration_minutes, s.min_full_day_hours, s.min_half_day_hours, s.shift_type
+                  s.break_duration_minutes, s.min_hours_full_day, s.min_hours_half_day, s.min_hours_absent,
+                  s.min_hours_full_day AS min_full_day_hours, s.min_hours_half_day AS min_half_day_hours, s.shift_type
            FROM employee_shifts es
            JOIN shifts s ON es.shift_id = s.id
            WHERE es.employee_id = $1 AND (es.effective_to IS NULL OR es.effective_to >= CURRENT_DATE)

@@ -3,7 +3,6 @@ import { AppBar, Avatar, Box, Button, InputAdornment, MenuItem, Stack, TextField
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { API_BASE_URL } from '../lib/api';
 import NotificationBell from './NotificationBell';
 
 const ROLE_QUICK_ROUTES = {
@@ -27,7 +26,7 @@ const ROLE_QUICK_ROUTES = {
   ],
 };
 
-const Topbar = ({ companyProfile }) => {
+const Topbar = () => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [searchText, setSearchText] = useState('');
@@ -41,11 +40,6 @@ const Topbar = ({ companyProfile }) => {
   const roleLabel = user?.role === 'employee'
     ? (user?.employee_code || user?.designation_title || 'Employee')
     : (user?.designation_title || (user?.role === 'company_admin' ? 'Company Admin' : user?.role === 'super_admin' ? 'Super Admin' : 'Employee'));
-
-  const apiOrigin = API_BASE_URL.replace(/\/api\/?$/, '');
-  const topbarLogoSrc = companyProfile?.topbar_logo
-    ? (companyProfile.topbar_logo.startsWith('http') ? companyProfile.topbar_logo : `${apiOrigin}${companyProfile.topbar_logo}`)
-    : '';
 
   const quickRoutes = useMemo(() => ROLE_QUICK_ROUTES[user?.role] || [], [user?.role]);
   const matchingRoutes = useMemo(() => {
@@ -129,19 +123,6 @@ const Topbar = ({ companyProfile }) => {
               </Box>
             )}
           </Box>
-          {topbarLogoSrc ? (
-            <Box
-              component="img"
-              src={topbarLogoSrc}
-              alt={companyProfile?.company_name || 'Company Logo'}
-              sx={{
-                display: { xs: 'none', sm: 'block' },
-                height: 42,
-                maxWidth: { sm: 200, lg: 260 },
-                objectFit: 'contain',
-              }}
-            />
-          ) : null}
         </Stack>
 
         <Stack direction="row" spacing={1.5} alignItems="center">

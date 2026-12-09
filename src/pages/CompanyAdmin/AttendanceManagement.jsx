@@ -165,9 +165,14 @@ export default function AttendanceManagement() {
     }
   };
 
+  const todayKey = toDateKey(new Date());
+  const todayEarlyRelease = earlyReleasesList.find((er) => toDateKey(er.release_date) === todayKey);
+
   const handleRevokeEarlyRelease = async (date) => {
     try {
-      const dateKey = typeof date === 'string' ? date.split('T')[0] : toDateKey(date);
+      const dateKey = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())
+        ? date.trim()
+        : toDateKey(date);
       const res = await apiRequest(`/attendance/early-releases/${dateKey}`, {
         method: 'DELETE',
       });
@@ -374,24 +379,51 @@ export default function AttendanceManagement() {
   return (
     <Box sx={{ p: { xs: 2, md: 3 } }}>
       {/* Header */}
-      <Box sx={{ display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, justifyContent: 'space-between', alignItems: { sm: 'center' }, gap: 2, mb: 3 }}>
-        <Box>
+      <Box sx={{ display: 'flex', flexDirection: { xs: 'column', lg: 'row' }, justifyContent: 'space-between', alignItems: { lg: 'center' }, gap: 2, mb: 3 }}>
+        <Box sx={{ minWidth: 0, flex: '1 1 auto' }}>
           <Typography variant="h4" fontWeight={800}>Attendance Management</Typography>
           <Typography color="text.secondary">
             Daily reconciled attendance tracking with date-wise grouping and employee lifecycle audit.
           </Typography>
         </Box>
-        <Stack direction="row" spacing={1.5} alignItems="center" sx={{ alignSelf: { xs: 'flex-start', sm: 'auto' } }}>
+        <Stack
+          direction="row"
+          spacing={1}
+          alignItems="center"
+          flexWrap={{ xs: 'wrap', md: 'nowrap' }}
+          useFlexGap
+          sx={{ flexShrink: 0, alignSelf: { xs: 'flex-start', lg: 'center' } }}
+        >
+          {todayEarlyRelease && (
+            <Button
+              size="small"
+              variant="outlined"
+              color="error"
+              startIcon={<Cancel />}
+              onClick={() => handleRevokeEarlyRelease(todayEarlyRelease.release_date)}
+              sx={{ fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              Revoke Early Release
+            </Button>
+          )}
           <Button
+            size="small"
             variant="outlined"
             color="warning"
             startIcon={<AlarmOn />}
             onClick={() => setEarlyReleaseOpen(true)}
-            sx={{ fontWeight: 700 }}
+            sx={{ fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }}
           >
-            Early Release
+            Early Release{earlyReleasesList.length > 0 ? ` (${earlyReleasesList.length})` : ''}
           </Button>
-          <Button variant="contained" color="primary" startIcon={<Download />} onClick={handleExport}>
+          <Button
+            size="small"
+            variant="contained"
+            color="primary"
+            startIcon={<Download />}
+            onClick={handleExport}
+            sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
             Export Report
           </Button>
         </Stack>
@@ -621,14 +653,20 @@ export default function AttendanceManagement() {
                       {dayGroup.is_today && (
                         <Chip label="Today" color="success" size="small" sx={{ fontWeight: 700, height: 22 }} />
                       )}
-                      {earlyReleasesList.some((er) => (er.release_date?.split('T')[0] || er.release_date) === dayGroup.date) && (
-                        <Chip
-                          icon={<AlarmOn fontSize="small" />}
-                          label="Early Release Day"
-                          color="warning"
-                          size="small"
-                          sx={{ fontWeight: 700, height: 22 }}
-                        />
+                      {earlyReleasesList.some((er) => toDateKey(er.release_date) === dayGroup.date) && (
+                        <Tooltip title="Click × to revoke Early Release for this date">
+                          <Chip
+                            icon={<AlarmOn fontSize="small" />}
+                            label="Early Release Day"
+                            color="warning"
+                            size="small"
+                            onDelete={(e) => {
+                              e.stopPropagation();
+                              handleRevokeEarlyRelease(dayGroup.date);
+                            }}
+                            sx={{ fontWeight: 700, height: 22 }}
+                          />
+                        </Tooltip>
                       )}
                     </Stack>
 
@@ -799,8 +837,8 @@ export default function AttendanceManagement() {
                                 />
                               )}
                             </TableCell>
-                            <TableCell align="center">
-                              <Stack direction="row" spacing={0.5} justifyContent="center" alignItems="center">
+                            <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
+                              <Stack direction="row" spacing={0.5} justifyContent="center" alignItems="center" flexWrap="nowrap">
                                 <Button
                                   size="small"
                                   startIcon={<Visibility />}
@@ -922,8 +960,8 @@ export default function AttendanceManagement() {
                           />
                         )}
                       </TableCell>
-                      <TableCell align="center">
-                        <Stack direction="row" spacing={0.5} justifyContent="center" alignItems="center">
+                      <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
+                        <Stack direction="row" spacing={0.5} justifyContent="center" alignItems="center" flexWrap="nowrap">
                           <Button
                             size="small"
                             startIcon={<Visibility />}

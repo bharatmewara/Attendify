@@ -382,6 +382,46 @@ test('Early Release: visible to employee, punch-out not required, no missing pun
     assert.equal(rec.presentDays, 1);
     assert.equal(rec.halfDays, 0);
     assert.equal(rec.confirmedAbsentDays, 0);
+
+    // 6. Revoke company early release restores punch-out requirement & re-evaluates records
+    const revokeRes = await fetch(`${baseUrl}/early-releases/${todayStr}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(revokeRes.status, 200, 'Admin must be able to revoke early release');
+    const revokeBody = await revokeRes.json();
+    assert.equal(revokeBody.revoked_date, todayStr);
+    assert.equal(revokeBody.re_evaluated_count, 1);
+
+    const todayAfterRevoke = await (await fetch(`${baseUrl}/today`, { headers: { Authorization: `Bearer ${empToken}` } })).json();
+    assert.equal(todayAfterRevoke.is_early_release_day, false, 'Revoked ER date must no longer flag today as early release');
+    assert.equal(todayAfterRevoke.punch_out_required, true, 'Punch-out must be required again once ER is revoked');
+    assert.equal(todayAfterRevoke.status, 'present', 'In-progress punched-in day without punch-out must remain present rather than falsely absent');
+
+    // 7. Re-grant and revoke on a punched-out short-hours record restores half_day
+    await client.query(
+      `UPDATE attendance_records
+       SET total_hours = 5.5,
+           punch_out_time = NOW(),
+           status = 'present',
+           is_early_release = TRUE
+       WHERE employee_id = $1 AND work_date = $2::date`,
+      [empId, todayStr],
+    );
+    const updatedRecId = (await client.query(
+      `SELECT id FROM attendance_records WHERE employee_id = $1 AND work_date = $2::date`,
+      [empId, todayStr],
+    )).rows[0].id;
+    const perRecRevokeRes = await fetch(`${baseUrl}/records/${updatedRecId}/early-release`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ is_early_release: false }),
+    });
+    assert.equal(perRecRevokeRes.status, 200);
+    const perRecRevokeBody = await perRecRevokeRes.json();
+    assert.equal(perRecRevokeBody.record.is_early_release, false);
+    assert.equal(perRecRevokeBody.record.status, 'half_day', 'Revoking ER on 5.5h worked record must re-evaluate back to half_day');
+    assert.equal(perRecRevokeBody.record.hl_applied, true);
   } finally {
     if (empUserId) await client.query('DELETE FROM users WHERE id = $1', [empUserId]).catch(() => {});
     if (adminId) await client.query('DELETE FROM users WHERE id = $1', [adminId]).catch(() => {});

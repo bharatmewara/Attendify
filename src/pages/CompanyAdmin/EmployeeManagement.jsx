@@ -19,6 +19,7 @@ import {
   DialogContent,
   DialogActions,
   TextField,
+  Menu,
   MenuItem,
   Grid,
   Alert,
@@ -27,6 +28,7 @@ import {
   Divider,
   List,
   ListItem,
+  ListItemIcon,
   ListItemText,
   ListItemSecondaryAction,
   Tabs,
@@ -53,6 +55,7 @@ import {
   Download,
   LockOpen,
   MailOutline,
+  MoreVert,
 } from '@mui/icons-material';
 import { apiRequest } from '../../lib/api';
 
@@ -63,6 +66,74 @@ const fileToDataUrl = (file) =>
     reader.onerror = () => reject(new Error(`Failed to read file: ${file.name}`));
     reader.readAsDataURL(file);
   });
+
+function EmployeeRowActions({
+  emp,
+  onPerformance,
+  onView,
+  onEdit,
+  onOnboardingEmail,
+  onUpdateEmail,
+  onSalaryCreditEmail,
+  onLoginAsEmployee,
+  onDelete,
+}) {
+  const [anchorEl, setAnchorEl] = useState(null);
+  const open = Boolean(anchorEl);
+  const close = () => setAnchorEl(null);
+
+  return (
+    <>
+      <Tooltip title="Actions">
+        <IconButton size="small" onClick={(e) => setAnchorEl(e.currentTarget)}>
+          <MoreVert fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      <Menu
+        anchorEl={anchorEl}
+        open={open}
+        onClose={close}
+        transformOrigin={{ horizontal: 'right', vertical: 'top' }}
+        anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
+      >
+        <MenuItem onClick={() => { close(); onPerformance(emp); }}>
+          <ListItemIcon><Visibility fontSize="small" color="primary" /></ListItemIcon>
+          <ListItemText>Performance Dashboard</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { close(); onView(emp); }}>
+          <ListItemIcon><Person fontSize="small" color="info" /></ListItemIcon>
+          <ListItemText>View Profile</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { close(); onEdit(emp); }}>
+          <ListItemIcon><Edit fontSize="small" color="primary" /></ListItemIcon>
+          <ListItemText>Edit Employee</ListItemText>
+        </MenuItem>
+        <Divider />
+        <MenuItem onClick={() => { close(); onOnboardingEmail(emp); }}>
+          <ListItemIcon><Description fontSize="small" color="info" /></ListItemIcon>
+          <ListItemText>Onboarding Email</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { close(); onUpdateEmail(emp); }}>
+          <ListItemIcon><MailOutline fontSize="small" color="info" /></ListItemIcon>
+          <ListItemText>Send Update Email</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { close(); onSalaryCreditEmail(emp); }}>
+          <ListItemIcon><AccountBalance fontSize="small" color="secondary" /></ListItemIcon>
+          <ListItemText>Credit Salary &amp; Email</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { close(); onLoginAsEmployee(emp); }}>
+          <ListItemIcon><LockOpen fontSize="small" color="success" /></ListItemIcon>
+          <ListItemText>Login as Employee</ListItemText>
+        </MenuItem>
+        <Divider />
+        <MenuItem onClick={() => { close(); onDelete(emp); }} sx={{ color: 'error.main' }}>
+          <ListItemIcon><Delete fontSize="small" color="error" /></ListItemIcon>
+          <ListItemText>Delete Employee</ListItemText>
+        </MenuItem>
+      </Menu>
+    </>
+  );
+}
 
 export default function EmployeeManagement() {
   const navigate = useNavigate();
@@ -538,29 +609,35 @@ export default function EmployeeManagement() {
       )}
 
       <Card sx={{ borderRadius: 2 }}>
-        <CardContent>
-          <TableContainer component={Paper}>
-            <Table>
+        <CardContent sx={{ p: { xs: 1.5, sm: 2 } }}>
+          <TableContainer component={Paper} elevation={0} sx={{ width: '100%', overflowX: 'visible' }}>
+            <Table
+              size="small"
+              sx={{
+                width: '100%',
+                '& th, & td': { px: 1.15, py: 1.1 },
+              }}
+            >
               <TableHead>
-                <TableRow sx={{ bgcolor: 'grey.50' }}>
-                  <TableCell sx={{ fontWeight: 600 }}>Code</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Name</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Login ID</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Department</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Designation</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Shift</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Salary</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Type</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Status</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Actions</TableCell>
+                <TableRow sx={{ bgcolor: 'grey.50', '& th': { fontWeight: 700, whiteSpace: 'nowrap', fontSize: '0.8rem' } }}>
+                  <TableCell>Code</TableCell>
+                  <TableCell>Name</TableCell>
+                  <TableCell>Login ID</TableCell>
+                  <TableCell>Department</TableCell>
+                  <TableCell>Designation</TableCell>
+                  <TableCell>Shift</TableCell>
+                  <TableCell>Salary</TableCell>
+                  <TableCell>Type</TableCell>
+                  <TableCell>Status</TableCell>
+                  <TableCell align="center" sx={{ width: 52 }}>Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {employees.map((emp) => (
                   <TableRow key={emp.id} sx={{ '&:hover': { bgcolor: 'grey.50' } }}>
-                    <TableCell>{emp.employee_code}</TableCell>
-                    <TableCell>{`${emp.first_name} ${emp.last_name}`}</TableCell>
-                    <TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{emp.employee_code}</TableCell>
+                    <TableCell sx={{ fontWeight: 600 }}>{`${emp.first_name} ${emp.last_name}`}</TableCell>
+                    <TableCell sx={{ fontSize: '0.8rem', wordBreak: 'break-word' }}>
                       {emp.email ? `${emp.email.split('@')[0].slice(0, 3)}***@${emp.email.split('@')[1]}` : 'N/A'}
                     </TableCell>
                     <TableCell>{emp.department_name || 'N/A'}</TableCell>
@@ -570,7 +647,7 @@ export default function EmployeeManagement() {
                         <Box>
                           <Typography variant="body2" fontWeight={600} sx={{ lineHeight: 1.2 }}>{emp.shift_name}</Typography>
                           {emp.shift_start_time && emp.shift_end_time ? (
-                            <Typography variant="caption" color="text.secondary">
+                            <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
                               {String(emp.shift_start_time).slice(0, 5)} – {String(emp.shift_end_time).slice(0, 5)}
                             </Typography>
                           ) : null}
@@ -582,21 +659,23 @@ export default function EmployeeManagement() {
                     <TableCell>
                       {emp.gross_salary != null || emp.salary_template_name ? (
                         <Box>
-                          <Typography variant="body2" fontWeight={700} color="success.main" sx={{ lineHeight: 1.2 }}>
+                          <Typography variant="body2" fontWeight={700} color="success.main" sx={{ lineHeight: 1.2, whiteSpace: 'nowrap' }}>
                             ₹{Number(emp.gross_salary || 0).toLocaleString('en-IN')}
                           </Typography>
                           {emp.salary_template_name ? (
-                            <Typography variant="caption" color="text.secondary">{emp.salary_template_name}</Typography>
+                            <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.15, display: 'block' }}>
+                              {emp.salary_template_name}
+                            </Typography>
                           ) : null}
                         </Box>
                       ) : (
                         <Typography variant="caption" color="text.secondary">Not assigned</Typography>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
                       <Chip label={emp.employment_type} size="small" sx={{ textTransform: 'capitalize' }} />
                     </TableCell>
-                    <TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
                       <Tooltip title={emp.is_active
                         ? 'Active — click to deactivate (removes login access, keeps all data)'
                         : 'Inactive — click to reactivate (restores login access)'}>
@@ -621,47 +700,18 @@ export default function EmployeeManagement() {
                         </Box>
                       </Tooltip>
                     </TableCell>
-                    <TableCell>
-                      <Tooltip title="Performance Dashboard">
-                        <IconButton size="small" color="primary" onClick={() => handleOpenPerformance(emp)}>
-                          <Visibility fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Profile">
-                        <IconButton size="small" color="info" onClick={() => handleOpenView(emp)}>
-                          <Person fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Edit">
-                        <IconButton size="small" color="primary" onClick={() => handleOpenEdit(emp)}>
-                          <Edit fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Onboarding Email">
-                        <IconButton size="small" color="info" onClick={() => handleSendOnboardingEmail(emp)}>
-                          <Description fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Send Update Email">
-                        <IconButton size="small" color="info" onClick={() => handleSendUpdateEmail(emp)}>
-                          <MailOutline fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Credit Salary & Email">
-                        <IconButton size="small" color="secondary" onClick={() => handleSalaryCreditEmail(emp)}>
-                          <AccountBalance fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Login as Employee">
-                        <IconButton size="small" color="success" onClick={() => handleLoginAsEmployee(emp)}>
-                          <LockOpen fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Delete">
-                        <IconButton size="small" color="error" onClick={() => handleOpenDelete(emp)}>
-                          <Delete fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
+                    <TableCell align="center" sx={{ whiteSpace: 'nowrap', width: 52 }}>
+                      <EmployeeRowActions
+                        emp={emp}
+                        onPerformance={handleOpenPerformance}
+                        onView={handleOpenView}
+                        onEdit={handleOpenEdit}
+                        onOnboardingEmail={handleSendOnboardingEmail}
+                        onUpdateEmail={handleSendUpdateEmail}
+                        onSalaryCreditEmail={handleSalaryCreditEmail}
+                        onLoginAsEmployee={handleLoginAsEmployee}
+                        onDelete={handleOpenDelete}
+                      />
                     </TableCell>
                   </TableRow>
                 ))}

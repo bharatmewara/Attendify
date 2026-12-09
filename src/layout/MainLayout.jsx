@@ -43,7 +43,7 @@ const MainLayout = () => {
       <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} companyProfile={companyProfile} />
       <Box component="main" sx={{ flexGrow: 1, minWidth: 0, overflowX: 'clip' }}>
         <Box sx={{ position: 'relative' }}>
-          <Topbar companyProfile={companyProfile} />
+          <Topbar />
           <IconButton
             onClick={() => setMobileOpen(true)}
             sx={{ position: 'absolute', top: 16, right: 16, display: { xs: 'inline-flex', md: 'none' } }}

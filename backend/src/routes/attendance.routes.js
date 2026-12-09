@@ -1050,6 +1050,85 @@ router.put('/regularization-requests/:id', authenticate, authorize('company_admi
 
 // ─── Early Release Endpoints (Company Admin Feature) ─────────────────────────
 
+const cleanEarlyReleaseNotes = (notes) => {
+  if (!notes) return null;
+  const cleaned = String(notes)
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part && part !== 'Early release approved by admin')
+    .join('; ');
+  return cleaned || null;
+};
+
+const reEvaluateRecordAfterEarlyReleaseRevoke = async (rec, companyId) => {
+  const workDateKey = normalizeWorkDate(rec.work_date);
+  const shift = await getShiftForWorkDate(rec.employee_id, workDateKey, companyId);
+
+  let earlyLeaveMinutes = Number(rec.early_leave_minutes || 0);
+  let isEarlyExit = Boolean(rec.is_early_exit);
+  let earlyTriggerHalfDay = false;
+
+  if (rec.punch_in_time && rec.punch_out_time && shift?.end_time) {
+    let scheduledEnd = combineDateTime(workDateKey, shift.end_time);
+    const punchInAt = new Date(rec.punch_in_time);
+    const punchOutAt = new Date(rec.punch_out_time);
+    if (scheduledEnd && shift.start_time) {
+      const scheduledStart = combineDateTime(workDateKey, shift.start_time);
+      if (scheduledStart && scheduledEnd <= scheduledStart) {
+        scheduledEnd = new Date(scheduledEnd.getTime() + 24 * 60 * 60 * 1000);
+      }
+    }
+    if (scheduledEnd && punchOutAt < scheduledEnd) {
+      earlyLeaveMinutes = Math.max(0, Math.round((scheduledEnd - punchOutAt) / 60000));
+    } else {
+      earlyLeaveMinutes = 0;
+    }
+    const earlyEval = evaluateEarlyLeavePolicy({
+      earlyLeaveMinutes,
+      isEarlyRelease: false,
+      shift,
+    });
+    isEarlyExit = Boolean(earlyEval.earlyExitMark);
+    earlyTriggerHalfDay = Boolean(earlyEval.triggerHalfDay);
+    if (punchInAt && punchOutAt <= punchInAt) {
+      earlyLeaveMinutes = 0;
+    }
+  }
+
+  let newStatus = resolveAttendanceStatusFromShift(shift, rec.total_hours, false, {
+    hasPunchIn: Boolean(rec.punch_in_time),
+    hasPunchOut: Boolean(rec.punch_out_time),
+  });
+
+  if (earlyTriggerHalfDay && newStatus === 'present') {
+    newStatus = 'half_day';
+  }
+
+  const lateMinutes = Number(rec.late_minutes || 0);
+  const halfDayLateThreshold = Number(shift?.half_day_late_threshold || 0);
+  if (halfDayLateThreshold > 0 && lateMinutes > halfDayLateThreshold && newStatus === 'present') {
+    newStatus = 'half_day';
+  }
+
+  const hlApplied = newStatus === 'half_day';
+  const cleanedNotes = cleanEarlyReleaseNotes(rec.notes);
+
+  const updated = await query(
+    `UPDATE attendance_records
+     SET is_early_release = FALSE,
+         status = $1,
+         hl_applied = $2::boolean,
+         early_leave_minutes = $3::int,
+         is_early_exit = $4::boolean,
+         notes = $5,
+         updated_at = NOW()
+     WHERE id = $6::int AND company_id = $7::int
+     RETURNING *`,
+    [newStatus, hlApplied, earlyLeaveMinutes, isEarlyExit, cleanedNotes, rec.id, companyId],
+  );
+  return updated.rows[0];
+};
+
 // Get all early releases for company (readable by both admins & employees)
 router.get(
   '/early-releases',
@@ -1059,7 +1138,8 @@ router.get(
   async (req, res) => {
     try {
       const result = await query(
-        `SELECT er.*,
+        `SELECT er.id, er.company_id, TO_CHAR(er.release_date, 'YYYY-MM-DD') AS release_date,
+                er.reason, er.created_by, er.created_at, er.updated_at,
                 COALESCE(NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), ''), u.email) AS created_by_name
          FROM company_early_releases er
          LEFT JOIN users u ON u.id = er.created_by
@@ -1142,35 +1222,39 @@ router.delete(
   requireCompanyContext,
   async (req, res) => {
     try {
-      const targetDate = req.params.date;
-      await query(
+      const targetDate = normalizeWorkDate(req.params.date);
+      if (!targetDate || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+        return res.status(400).json({ message: 'Valid release date (YYYY-MM-DD) is required' });
+      }
+
+      const deleted = await query(
         `DELETE FROM company_early_releases
-         WHERE company_id = $1::int AND release_date = $2::date`,
+         WHERE company_id = $1::int AND release_date = $2::date
+         RETURNING id`,
         [req.companyId, targetDate],
       );
 
       // Re-evaluate affected records on that date
       const affected = await query(
-        `SELECT id, employee_id, work_date, total_hours
+        `SELECT *
          FROM attendance_records
          WHERE company_id = $1::int AND work_date = $2::date AND is_early_release = TRUE`,
         [req.companyId, targetDate],
       );
 
       for (const rec of affected.rows) {
-        const shift = await getShiftForWorkDate(rec.employee_id, rec.work_date, req.companyId);
-        const newStatus = resolveAttendanceStatusFromShift(shift, rec.total_hours, false);
-        await query(
-          `UPDATE attendance_records
-           SET is_early_release = FALSE,
-               status = $1,
-               updated_at = NOW()
-           WHERE id = $2::int`,
-          [newStatus, rec.id],
-        );
+        await reEvaluateRecordAfterEarlyReleaseRevoke(rec, req.companyId);
       }
 
-      res.json({ message: `Early release revoked for ${targetDate}. Re-evaluated ${affected.rowCount} records.` });
+      if (deleted.rowCount === 0 && affected.rowCount === 0) {
+        return res.status(404).json({ message: `No early release found for ${targetDate}` });
+      }
+
+      res.json({
+        message: `Early release revoked for ${targetDate}. Re-evaluated ${affected.rowCount} record(s).`,
+        revoked_date: targetDate,
+        re_evaluated_count: affected.rowCount,
+      });
     } catch (error) {
       console.error('Revoke early release failed', error);
       res.status(500).json({ message: error.message });
@@ -1200,37 +1284,36 @@ router.put(
 
       const rec = current.rows[0];
       const isEarly = Boolean(is_early_release);
-      let newStatus = rec.status;
 
-      if (isEarly) {
-        if (rec.punch_in_time) {
-          newStatus = 'present';
-        }
-      } else {
-        const shift = await getShiftForWorkDate(rec.employee_id, rec.work_date, req.companyId);
-        newStatus = resolveAttendanceStatusFromShift(shift, rec.total_hours, false);
+      if (!isEarly) {
+        const updatedRecord = await reEvaluateRecordAfterEarlyReleaseRevoke(rec, req.companyId);
+        return res.json({
+          message: 'Early release revoked. Record re-evaluated.',
+          record: updatedRecord,
+        });
       }
 
+      const newStatus = rec.punch_in_time ? 'present' : rec.status;
       const result = await query(
         `UPDATE attendance_records
-         SET is_early_release = $1::boolean,
-             status = $2,
-             hl_applied = CASE WHEN $1::boolean THEN FALSE ELSE hl_applied END,
+         SET is_early_release = TRUE,
+             status = $1,
+             hl_applied = FALSE,
+             early_leave_minutes = 0,
+             is_early_exit = FALSE,
              notes = CASE
-               WHEN $1::boolean AND (notes IS NULL OR notes = '') THEN 'Early release approved by admin'
-               WHEN $1::boolean AND notes NOT LIKE '%Early release approved by admin%' THEN notes || '; Early release approved by admin'
+               WHEN notes IS NULL OR notes = '' THEN 'Early release approved by admin'
+               WHEN notes NOT LIKE '%Early release approved by admin%' THEN notes || '; Early release approved by admin'
                ELSE notes
              END,
              updated_at = NOW()
-         WHERE id = $3::int AND company_id = $4::int
+         WHERE id = $2::int AND company_id = $3::int
          RETURNING *`,
-        [isEarly, newStatus, recordId, req.companyId],
+        [newStatus, recordId, req.companyId],
       );
 
       return res.json({
-        message: isEarly
-          ? 'Early release granted. Record updated to Full Day Present.'
-          : 'Early release revoked. Record re-evaluated.',
+        message: 'Early release granted. Record updated to Full Day Present.',
         record: result.rows[0],
       });
     } catch (error) {
