@@ -141,7 +141,10 @@ export default function EmployeeAttendance() {
         const punchOut = r.punch_out_time ? formatDisplayTime(r.punch_out_time) : '-';
         const total = formatDuration(r.total_hours, { punchIn: r.punch_in_time, punchOut: r.punch_out_time });
         const diff = formatHoursDiff(r.total_hours, expectedHours);
-        const notes = (r.notes || '').replace(/"/g, '""');
+        const notesRaw = [r.notes, r.early_punch_out_reason ? `Early Punch-Out: ${r.early_punch_out_reason}` : '']
+          .filter(Boolean)
+          .join(' | ');
+        const notes = notesRaw.replace(/"/g, '""');
         return `"${formatDateKey(r.work_date)}","${r.status}","${punchIn}","${punchOut}","${total}","${diff}","${notes}"`;
       }),
     ].join('\n');
@@ -655,6 +658,13 @@ export default function EmployeeAttendance() {
                     </Typography>
                   </Box>
                 </Grid>
+                {selectedRecord.early_punch_out_reason && (
+                  <Grid item xs={2} sm={4} md={8}>
+                    <Alert severity="warning" sx={{ borderRadius: 2 }}>
+                      <strong>Early Punch-Out Reason:</strong> {selectedRecord.early_punch_out_reason}
+                    </Alert>
+                  </Grid>
+                )}
               </Grid>
             )}
 
@@ -730,7 +740,16 @@ export default function EmployeeAttendance() {
                             {formatHoursDiff(record.total_hours, expectedHours)}
                           </TableCell>
                           <TableCell sx={{ maxWidth: 220, color: 'text.secondary', fontSize: '0.85rem' }}>
-                            {record.notes || '—'}
+                            {record.early_punch_out_reason ? (
+                              <Box>
+                                <Typography variant="caption" color="warning.dark" fontWeight={700} display="block">
+                                  Early reason: {record.early_punch_out_reason}
+                                </Typography>
+                                {record.notes && <Typography variant="caption" color="text.secondary">{record.notes}</Typography>}
+                              </Box>
+                            ) : (
+                              record.notes || '—'
+                            )}
                           </TableCell>
                           <TableCell align="center">
                             {(!record.punch_out_time || record.status === 'absent' || record.hl_applied) && (

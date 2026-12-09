@@ -279,6 +279,11 @@ export default function AttendanceManagement() {
               HL applied due to late punch past threshold
             </Typography>
           )}
+          {record.early_punch_out_reason && (
+            <Alert severity="warning" sx={{ mt: 2 }}>
+              <strong>Early Punch-Out Reason:</strong> {record.early_punch_out_reason}
+            </Alert>
+          )}
         </Box>
       );
     }
@@ -317,6 +322,14 @@ export default function AttendanceManagement() {
               </Typography>
             </Paper>
           </Grid>
+          {record.early_punch_out_reason && (
+            <Grid size={{ xs: 12 }}>
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#fffbeb', borderColor: '#fde68a' }}>
+                <Typography variant="subtitle2" color="warning.dark">Early Punch-Out Reason</Typography>
+                <Typography fontWeight={500}>{record.early_punch_out_reason}</Typography>
+              </Paper>
+            </Grid>
+          )}
         </Grid>
       );
     }
@@ -351,6 +364,7 @@ export default function AttendanceManagement() {
         { label: 'Hours', value: (row) => formatDuration(row.total_hours, { punchIn: row.punch_in_time, punchOut: row.punch_out_time }) },
         { label: 'Late Minutes', value: 'late_minutes' },
         { label: 'Status', value: 'status' },
+        { label: 'Early Punch-Out Reason', value: 'early_punch_out_reason' },
       ],
       `attendance-report-${filters.start_date || 'all'}-${filters.end_date || 'all'}.csv`,
     );
@@ -726,7 +740,21 @@ export default function AttendanceManagement() {
                               <Typography variant="caption" color="text.secondary">{record.designation_name || 'Staff'}</Typography>
                             </TableCell>
                             <TableCell>{formatDisplayTime(record.punch_in_time)}</TableCell>
-                            <TableCell>{formatDisplayTime(record.punch_out_time)}</TableCell>
+                            <TableCell>
+                              {formatDisplayTime(record.punch_out_time)}
+                              {record.early_punch_out_reason && (
+                                <Tooltip title={record.early_punch_out_reason}>
+                                  <Typography
+                                    variant="caption"
+                                    display="block"
+                                    color="warning.dark"
+                                    sx={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}
+                                  >
+                                    Reason: {record.early_punch_out_reason}
+                                  </Typography>
+                                </Tooltip>
+                              )}
+                            </TableCell>
                             <TableCell>
                               {formatDuration(record.total_hours, { punchIn: record.punch_in_time, punchOut: record.punch_out_time })}
                             </TableCell>
@@ -837,7 +865,21 @@ export default function AttendanceManagement() {
                       </TableCell>
                       <TableCell>{formatDateKey(record.work_date, { day: '2-digit', month: 'short', year: 'numeric' })}</TableCell>
                       <TableCell>{formatDisplayTime(record.punch_in_time)}</TableCell>
-                      <TableCell>{formatDisplayTime(record.punch_out_time)}</TableCell>
+                      <TableCell>
+                        {formatDisplayTime(record.punch_out_time)}
+                        {record.early_punch_out_reason && (
+                          <Tooltip title={record.early_punch_out_reason}>
+                            <Typography
+                              variant="caption"
+                              display="block"
+                              color="warning.dark"
+                              sx={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}
+                            >
+                              Reason: {record.early_punch_out_reason}
+                            </Typography>
+                          </Tooltip>
+                        )}
+                      </TableCell>
                       <TableCell>
                         {formatDuration(record.total_hours, { punchIn: record.punch_in_time, punchOut: record.punch_out_time })}
                       </TableCell>

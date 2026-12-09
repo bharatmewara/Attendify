@@ -73,7 +73,11 @@ const parseResponse = async (res) => {
       text ||
       `${res.status} ${res.statusText}`.trim() ||
       'Request failed';
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = res.status;
+    err.data = data;
+    err.code = data?.code || null;
+    throw err;
   }
   return data ?? {};
 };

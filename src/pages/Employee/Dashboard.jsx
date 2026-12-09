@@ -8,6 +8,10 @@ import {
   CardContent,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Divider,
   LinearProgress,
   Grid,
@@ -61,6 +65,11 @@ export default function EmployeeDashboard() {
   const [salaryTiers, setSalaryTiers] = useState([]);
   const [selectedProductRules, setSelectedProductRules] = useState('');
   const [selectedProductSales, setSelectedProductSales] = useState('');
+  const [earlyReasonDialogOpen, setEarlyReasonDialogOpen] = useState(false);
+  const [earlyPunchOutReason, setEarlyPunchOutReason] = useState('');
+  const [earlyPunchOutError, setEarlyPunchOutError] = useState('');
+  const [earlyPunchOutMeta, setEarlyPunchOutMeta] = useState({ workedHours: null, minRequiredHours: null });
+  const [punchOutSubmitting, setPunchOutSubmitting] = useState(false);
   
   const fetchTodayAttendance = async () => {
     try {
@@ -240,15 +249,76 @@ export default function EmployeeDashboard() {
     }
   };
 
-  const handlePunchOut = async () => {
+  const computeCurrentNetWorkedHours = () => {
+    if (!todayAttendance?.punch_in_time) return null;
+    const startMs = new Date(todayAttendance.punch_in_time).getTime();
+    const nowMs = Date.now();
+    if (!Number.isFinite(startMs)) return null;
+    const elapsedMins = Math.max(0, (nowMs - startMs) / 60000);
+    const breakMins = Math.min(
+      elapsedMins,
+      Math.max(0, Number(todayAttendance?.break_duration_minutes ?? todayAttendance?.shift?.break_duration_minutes ?? 0)),
+    );
+    return Math.round(((elapsedMins - breakMins) / 60) * 100) / 100;
+  };
+
+  const submitPunchOut = async (reasonText = '') => {
     try {
-      await apiRequest('/attendance/punch-out', { method: 'POST', body: { location: 'Web Portal' } });
+      setPunchOutSubmitting(true);
+      await apiRequest('/attendance/punch-out', {
+        method: 'POST',
+        body: {
+          location: 'Web Portal',
+          ...(reasonText ? { early_punch_out_reason: reasonText } : {}),
+        },
+      });
+      setEarlyReasonDialogOpen(false);
+      setEarlyPunchOutReason('');
+      setEarlyPunchOutError('');
       setMessage({ type: 'success', text: 'Punch out recorded' });
       const data = await fetchTodayAttendance();
       setTodayAttendance(data);
     } catch (error) {
-      setMessage({ type: 'error', text: error.message });
+      if (error?.code === 'EARLY_PUNCH_OUT_REASON_REQUIRED' || error?.data?.requires_reason) {
+        setEarlyPunchOutMeta({
+          workedHours: error?.data?.worked_hours ?? computeCurrentNetWorkedHours(),
+          minRequiredHours: error?.data?.min_required_hours ?? Number(todayAttendance?.min_hours_full_day ?? todayAttendance?.shift?.min_hours_full_day ?? 8),
+        });
+        setEarlyPunchOutError('');
+        setEarlyReasonDialogOpen(true);
+      } else if (earlyReasonDialogOpen) {
+        setEarlyPunchOutError(error.message);
+      } else {
+        setMessage({ type: 'error', text: error.message });
+      }
+    } finally {
+      setPunchOutSubmitting(false);
     }
+  };
+
+  const handlePunchOut = async () => {
+    const minRequiredHours = Number(todayAttendance?.min_hours_full_day ?? todayAttendance?.shift?.min_hours_full_day ?? 8);
+    const workedHours = computeCurrentNetWorkedHours();
+    const isEarlyReleaseDay = Boolean(todayAttendance?.is_early_release_day || todayAttendance?.is_early_release);
+
+    if (!isEarlyReleaseDay && minRequiredHours > 0 && workedHours !== null && workedHours < minRequiredHours) {
+      setEarlyPunchOutMeta({ workedHours, minRequiredHours });
+      setEarlyPunchOutReason('');
+      setEarlyPunchOutError('');
+      setEarlyReasonDialogOpen(true);
+      return;
+    }
+
+    await submitPunchOut('');
+  };
+
+  const handleConfirmEarlyPunchOut = async () => {
+    const trimmed = earlyPunchOutReason.trim();
+    if (trimmed.length < 3) {
+      setEarlyPunchOutError('Please provide a reason (at least 3 characters) for punching out before shift minimum hours.');
+      return;
+    }
+    await submitPunchOut(trimmed);
   };
 
   const totalRemaining = leaveBalance.reduce((sum, b) => sum + Number(b.remaining_days || 0), 0);
@@ -295,9 +365,20 @@ export default function EmployeeDashboard() {
           <Paper sx={{ p: 3, minWidth: 200, borderRadius: 3, bgcolor: todayAttendance?.punch_out_time ? 'grey.100' : 'error.50' }}>
             <Typography variant="h6" sx={{ mb: 1 }}>Punch Out</Typography>
             <Typography sx={{ mb: 2, fontWeight: 700 }}>{todayAttendance?.punch_out_time ? formatDisplayTime(todayAttendance.punch_out_time) : 'Pending'}</Typography>
-            <Button fullWidth variant="contained" color="error" disabled={todayAttendance?.is_punch_allowed === false || !todayAttendance?.punch_in_time || Boolean(todayAttendance?.punch_out_time)} onClick={handlePunchOut}>
+            <Button
+              fullWidth
+              variant="contained"
+              color="error"
+              disabled={punchOutSubmitting || todayAttendance?.is_punch_allowed === false || !todayAttendance?.punch_in_time || Boolean(todayAttendance?.punch_out_time)}
+              onClick={handlePunchOut}
+            >
               Punch Out Now
             </Button>
+            {todayAttendance?.early_punch_out_reason && (
+              <Typography variant="caption" color="warning.dark" sx={{ display: 'block', mt: 1, fontWeight: 600 }}>
+                Early reason: {todayAttendance.early_punch_out_reason}
+              </Typography>
+            )}
           </Paper>
           <Paper sx={{ p: 3, minWidth: 200, borderRadius: 3, bgcolor: 'info.50' }}>
             <Typography variant="h6" sx={{ mb: 1 }}>Hours Today</Typography>
@@ -885,8 +966,13 @@ export default function EmployeeDashboard() {
                                 <Typography variant="caption" sx={{ color: '#ea580c', fontWeight: 700 }}>
                                   {Number(rec.late_minutes) > 0 ? `Late punch (${rec.late_minutes}m) past threshold • ` : ''}
                                   0.5 day wage deduction applied in payroll
+                                  {rec.early_punch_out_reason ? ` • Early reason: ${rec.early_punch_out_reason}` : ''}
                                 </Typography>
                               </Box>
+                            ) : rec.early_punch_out_reason ? (
+                              <Typography variant="caption" color="warning.dark" fontWeight={600}>
+                                Early punch-out: {rec.early_punch_out_reason}
+                              </Typography>
                             ) : rec.notes ? (
                               <Typography variant="caption" color="text.secondary">{rec.notes}</Typography>
                             ) : (
@@ -907,6 +993,58 @@ export default function EmployeeDashboard() {
           </Box>
         </CardContent>
       </Card>
+
+      {/* Early Punch-Out Reason Dialog */}
+      <Dialog
+        open={earlyReasonDialogOpen}
+        onClose={() => !punchOutSubmitting && setEarlyReasonDialogOpen(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 700 }}>Early Punch-Out Reason Required</DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            You have worked{' '}
+            <strong>
+              {earlyPunchOutMeta.workedHours !== null ? `${Number(earlyPunchOutMeta.workedHours).toFixed(2)} hrs` : 'less than minimum'}
+            </strong>
+            , which is below your shift minimum of{' '}
+            <strong>
+              {earlyPunchOutMeta.minRequiredHours !== null ? `${Number(earlyPunchOutMeta.minRequiredHours).toFixed(2)} hrs` : 'required hours'}
+            </strong>
+            . Please enter a reason before punching out.
+          </Alert>
+          <TextField
+            autoFocus
+            fullWidth
+            required
+            multiline
+            rows={3}
+            label="Reason for Early Punch-Out"
+            placeholder="e.g. Medical appointment, personal emergency, client visit..."
+            value={earlyPunchOutReason}
+            onChange={(e) => {
+              setEarlyPunchOutReason(e.target.value);
+              if (earlyPunchOutError) setEarlyPunchOutError('');
+            }}
+            error={Boolean(earlyPunchOutError)}
+            helperText={earlyPunchOutError || 'Minimum 3 characters required. This will be visible to HR / Company Admin.'}
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2 }}>
+          <Button onClick={() => setEarlyReasonDialogOpen(false)} disabled={punchOutSubmitting}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="error"
+            onClick={handleConfirmEarlyPunchOut}
+            disabled={punchOutSubmitting || earlyPunchOutReason.trim().length < 3}
+          >
+            {punchOutSubmitting ? 'Punching Out...' : 'Submit Reason & Punch Out'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }

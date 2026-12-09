@@ -459,6 +459,7 @@ export async function getDayWiseGroupedAttendanceService({
       ar.status,
       ar.hl_applied,
       ar.is_early_release,
+      ar.early_punch_out_reason,
       ar.notes,
       e.first_name,
       e.last_name,

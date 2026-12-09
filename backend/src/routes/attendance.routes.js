@@ -11,6 +11,7 @@ import {
   resolveAttendanceStatusFromShift,
   evaluateEarlyLeavePolicy,
   evaluateOvertimeFromHours,
+  evaluateEarlyPunchOutRequirement,
 } from '../utils/shiftAttendancePolicy.js';
 import {
   getAttendanceSummaryService,
@@ -358,7 +359,7 @@ router.post('/punch-in', authenticate, tenantIsolation, enforceOfficePunchIpForE
 
 // Punch out
 router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpForEmployee, async (req, res) => {
-  const { location } = req.body;
+  const { location, early_punch_out_reason, reason } = req.body;
   
   try {
     const empResult = await query('SELECT id FROM employees WHERE user_id = $1', [req.user.id]);
@@ -409,6 +410,23 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
     const earlyReleaseEntry = await isDateEarlyRelease(req.companyId, today);
     const isEarlyRelease = Boolean(earlyReleaseEntry || existing.rows[0].is_early_release);
 
+    // Require reason when punching out before shift minimum working hours (unless admin granted early release)
+    const earlyPunchOutCheck = evaluateEarlyPunchOutRequirement({
+      shift,
+      totalHours,
+      isEarlyRelease,
+      reason: early_punch_out_reason ?? reason,
+    });
+    if (!earlyPunchOutCheck.valid) {
+      return res.status(400).json({
+        code: 'EARLY_PUNCH_OUT_REASON_REQUIRED',
+        requires_reason: true,
+        worked_hours: earlyPunchOutCheck.workedHours,
+        min_required_hours: earlyPunchOutCheck.minRequiredHours,
+        message: earlyPunchOutCheck.errorMessage,
+      });
+    }
+
     // Determine status based on hours rules (waives half-day if early release approved)
     let finalStatus = resolveAttendanceStatusFromShift(shift, totalHours, isEarlyRelease);
 
@@ -453,10 +471,11 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
            status = $7,
            hl_applied = $8::boolean,
            is_early_release = $9::boolean,
+           early_punch_out_reason = COALESCE($10::text, early_punch_out_reason),
            updated_at = NOW()
-       WHERE employee_id = $10::int AND work_date = $11::date
+       WHERE employee_id = $11::int AND work_date = $12::date
        RETURNING *`,
-      [punchOutTime, totalHours, earlyLeaveMinutes, isEarlyExit, overtimeMinutes, location, finalStatus, hlApplied, isEarlyRelease, employeeId, today]
+      [punchOutTime, totalHours, earlyLeaveMinutes, isEarlyExit, overtimeMinutes, location, finalStatus, hlApplied, isEarlyRelease, earlyPunchOutCheck.cleanReason, employeeId, today]
     );
 
     await logAudit({
@@ -465,6 +484,7 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
       action: 'PUNCH_OUT',
       entityType: 'attendance',
       entityId: result.rows[0].id,
+      newValues: earlyPunchOutCheck.cleanReason ? { early_punch_out_reason: earlyPunchOutCheck.cleanReason } : null,
       ipAddress: req.ip,
     });
 
@@ -495,6 +515,7 @@ const getTodayAttendanceStatus = async (req, res) => {
     }
 
     const shift = await getShiftForWorkDate(empResult.rows[0].id, today, req.companyId);
+    const earlyReleaseEntry = await isDateEarlyRelease(req.companyId, today);
     let expected_hours = 9;
     if (shift && shift.start_time && shift.end_time) {
       const [sh, sm] = shift.start_time.split(':');
@@ -510,6 +531,9 @@ const getTodayAttendanceStatus = async (req, res) => {
       ...record,
       shift,
       expected_hours,
+      min_hours_full_day: Number(shift?.min_hours_full_day ?? 8),
+      break_duration_minutes: Number(shift?.break_duration_minutes ?? 0),
+      is_early_release_day: Boolean(earlyReleaseEntry || record?.is_early_release),
       is_punch_allowed
     });
   } catch (error) {

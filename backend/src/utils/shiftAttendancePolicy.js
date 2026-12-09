@@ -304,3 +304,66 @@ export function evaluateOvertimeFromHours({ totalHours, shift, overtimeApproved 
   if (!Number.isFinite(hours) || hours <= threshold) return 0;
   return Math.round((hours - threshold) * 60);
 }
+
+/**
+ * Evaluate whether punching out requires an early-punch-out reason
+ * (when net worked hours are below configured shift minimum full-day hours
+ * and day/record is not an admin-approved early release).
+ */
+export function evaluateEarlyPunchOutRequirement({
+  shift = null,
+  totalHours = 0,
+  isEarlyRelease = false,
+  reason = '',
+}) {
+  const rawMin = Number(shift?.min_hours_full_day ?? 8);
+  const minRequiredHours = Number.isFinite(rawMin) ? rawMin : 8;
+  const workedHours = Number(totalHours ?? 0);
+  const cleanReason = String(reason ?? '').trim();
+
+  if (isEarlyRelease || minRequiredHours <= 0) {
+    return {
+      requiresReason: false,
+      valid: true,
+      workedHours,
+      minRequiredHours: Math.max(0, minRequiredHours),
+      cleanReason: cleanReason || null,
+      errorMessage: null,
+    };
+  }
+
+  const isBeforeMinHours = Number.isFinite(workedHours) && workedHours < minRequiredHours;
+  if (!isBeforeMinHours) {
+    return {
+      requiresReason: false,
+      valid: true,
+      workedHours,
+      minRequiredHours,
+      cleanReason: cleanReason || null,
+      errorMessage: null,
+    };
+  }
+
+  if (cleanReason.length < 3) {
+    return {
+      requiresReason: true,
+      valid: false,
+      workedHours,
+      minRequiredHours,
+      cleanReason: null,
+      errorMessage:
+        cleanReason.length === 0
+          ? `You have worked ${workedHours.toFixed(2)} hrs, which is below shift minimum of ${minRequiredHours.toFixed(2)} hrs. Please provide a reason for punching out early.`
+          : 'Please provide a valid reason (at least 3 characters) for punching out before shift minimum hours.',
+    };
+  }
+
+  return {
+    requiresReason: true,
+    valid: true,
+    workedHours,
+    minRequiredHours,
+    cleanReason,
+    errorMessage: null,
+  };
+}
