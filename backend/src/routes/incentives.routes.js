@@ -498,12 +498,6 @@ router.get('/my-clients', authenticate, tenantIsolation, async (req, res) => {
       repeatOnly,
     });
 
-    if (req.user.role === 'employee') {
-      for (const client of clients) {
-        delete client.client_panel_password;
-      }
-    }
-
     return res.json(clients);
   } catch (error) {
     console.error('GET my-clients failed:', error.message);

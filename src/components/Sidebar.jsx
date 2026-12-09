@@ -122,27 +122,33 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
       {/* Brand Header */}
       <Box
         sx={{
-          px: 2.5,
-          pt: 2.5,
-          pb: 2,
+          px: 2,
+          py: logoSrc ? 1.75 : 2.25,
           flexShrink: 0,
           borderBottom: '1px solid #F1F5F9',
           textAlign: 'center',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
         }}
       >
-        <Stack spacing={1} alignItems="center">
-          {logoSrc ? (
-            <Box
-              component="img"
-              src={logoSrc}
-              alt={brandName}
-              sx={{
-                height: 52,
-                maxWidth: 160,
-                objectFit: 'contain',
-              }}
-            />
-          ) : (
+        {logoSrc ? (
+          <Box
+            component="img"
+            src={logoSrc}
+            alt={brandName}
+            sx={{
+              display: 'block',
+              width: '100%',
+              maxWidth: 236,
+              maxHeight: 140,
+              height: 'auto',
+              objectFit: 'contain',
+              mx: 'auto',
+            }}
+          />
+        ) : (
+          <Stack spacing={1} alignItems="center" sx={{ width: '100%' }}>
             <Avatar
               variant="rounded"
               sx={{
@@ -157,37 +163,37 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
             >
               {String(brandName || 'A').charAt(0).toUpperCase()}
             </Avatar>
-          )}
-          <Box sx={{ minWidth: 0, width: '100%' }}>
-            <Typography
-              fontWeight={800}
-              sx={{
-                fontSize: '0.98rem',
-                lineHeight: 1.2,
-                color: '#0F172A',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {brandName}
-            </Typography>
-            <Typography
-              variant="caption"
-              sx={{
-                color: '#6D28D9',
-                fontSize: '0.68rem',
-                fontWeight: 700,
-                display: 'block',
-                mt: 0.3,
-                textTransform: 'uppercase',
-                letterSpacing: '0.07em',
-              }}
-            >
-              {subLabel}
-            </Typography>
-          </Box>
-        </Stack>
+            <Box sx={{ minWidth: 0, width: '100%' }}>
+              <Typography
+                fontWeight={800}
+                sx={{
+                  fontSize: '0.98rem',
+                  lineHeight: 1.2,
+                  color: '#0F172A',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {brandName}
+              </Typography>
+              <Typography
+                variant="caption"
+                sx={{
+                  color: '#6D28D9',
+                  fontSize: '0.68rem',
+                  fontWeight: 700,
+                  display: 'block',
+                  mt: 0.3,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.07em',
+                }}
+              >
+                {subLabel}
+              </Typography>
+            </Box>
+          </Stack>
+        )}
       </Box>
 
       {/* Scrollable Navigation Links */}

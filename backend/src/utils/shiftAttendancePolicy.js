@@ -367,3 +367,21 @@ export function evaluateEarlyPunchOutRequirement({
     errorMessage: null,
   };
 }
+
+/**
+ * Determine whether an admin email alert should be sent when an employee punches out early.
+ * Returns true ONLY when the employee left before shift end (beyond any allowed buffer)
+ * or before completing minimum full-day hours, and NOT on an admin-approved Early Release day.
+ */
+export function shouldNotifyAdminOnEarlyPunchOut({
+  isEarlyRelease = false,
+  earlyLeaveMinutes = 0,
+  earlyEval = null,
+  earlyPunchOutReason = null,
+} = {}) {
+  if (isEarlyRelease) return false;
+  if (earlyPunchOutReason && String(earlyPunchOutReason).trim().length > 0) return true;
+  if (earlyEval?.earlyExitMark || earlyEval?.triggerHalfDay) return true;
+  if (Number(earlyLeaveMinutes || 0) > 0 && earlyEval?.action !== 'ignore') return true;
+  return false;
+}

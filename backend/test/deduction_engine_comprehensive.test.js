@@ -25,7 +25,7 @@ import {
   calculateAllEmployeeDeductions,
 } from '../src/services/deductionEngine.js';
 import payrollRouter from '../src/routes/payroll.routes.js';
-import { calculateEmployeePayroll } from '../src/services/payrollEngine.js';
+import { calculateEmployeePayroll, resolveTemplateComponentsForGross } from '../src/services/payrollEngine.js';
 import { pool } from '../src/db.js';
 import { config } from '../src/config.js';
 
@@ -579,4 +579,35 @@ test('Payroll Engine: Half-day, Leave/LWP, Absent & Hours deduct from contractua
     if (compId) await client.query('DELETE FROM companies WHERE id = $1', [compId]).catch(() => {});
     client.release();
   }
+});
+
+test('Salary Assignment Auto-Division: Monthly Gross divides proportionally and with balancing allowance without mismatch', () => {
+  // 1. Fixed components (9000 + 6000 = 15000) assigned to 25000 Monthly Gross -> scales cleanly to 15000 + 10000 = 25000
+  const scaled = resolveTemplateComponentsForGross([
+    { id: 1, component_name: 'Basic', component_code: 'BASIC', component_type: 'earning', calculation_type: 'fixed', default_value: 9000 },
+    { id: 2, component_name: 'HRA', component_code: 'HRA', component_type: 'earning', calculation_type: 'fixed', default_value: 6000 },
+  ], { grossSalary: 25000 });
+  assert.equal(scaled[0].amount, 15000);
+  assert.equal(scaled[1].amount, 10000);
+  assert.equal(scaled.reduce((s, c) => s + c.amount, 0), 25000);
+
+  // 2. Percentage + zero fixed balancing component (50% of gross + 40% of basic + 0 Special) -> 15000 + 6000 + 9000 = 30000
+  const balanced = resolveTemplateComponentsForGross([
+    { id: 1, component_name: 'Basic', component_code: 'BASIC', component_type: 'earning', calculation_type: 'percentage', percentage_of: 'gross', percentage_value: 50 },
+    { id: 2, component_name: 'HRA', component_code: 'HRA', component_type: 'earning', calculation_type: 'percentage', percentage_of: 'basic', percentage_value: 40 },
+    { id: 3, component_name: 'Special Allowance', component_code: 'SPECIAL', component_type: 'earning', calculation_type: 'fixed', default_value: 0 },
+  ], { grossSalary: 30000 });
+  assert.equal(balanced[0].amount, 15000);
+  assert.equal(balanced[1].amount, 6000);
+  assert.equal(balanced[2].amount, 9000);
+  assert.equal(balanced.reduce((s, c) => s + c.amount, 0), 30000);
+
+  // 3. Zero-default 3-way split on 10000 -> 3333.33 + 3333.33 + 3333.34 = 10000.00 exact (no paise drift)
+  const evenSplit = resolveTemplateComponentsForGross([
+    { id: 1, component_name: 'Basic', component_code: 'BASIC', component_type: 'earning', calculation_type: 'fixed', default_value: 0 },
+    { id: 2, component_name: 'HRA', component_code: 'HRA', component_type: 'earning', calculation_type: 'fixed', default_value: 0 },
+    { id: 3, component_name: 'Conveyance', component_code: 'CONV', component_type: 'earning', calculation_type: 'fixed', default_value: 0 },
+  ], { grossSalary: 10000 });
+  const sumPaise = evenSplit.reduce((s, c) => s + Math.round(c.amount * 100), 0);
+  assert.equal(sumPaise, 1000000);
 });

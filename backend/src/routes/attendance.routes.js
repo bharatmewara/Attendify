@@ -12,6 +12,7 @@ import {
   evaluateEarlyLeavePolicy,
   evaluateOvertimeFromHours,
   evaluateEarlyPunchOutRequirement,
+  shouldNotifyAdminOnEarlyPunchOut,
 } from '../utils/shiftAttendancePolicy.js';
 import {
   getAttendanceSummaryService,
@@ -253,11 +254,18 @@ router.post('/punch-in', authenticate, tenantIsolation, enforceOfficePunchIpForE
   const { location } = req.body;
   
   try {
-    const empResult = await query('SELECT id FROM employees WHERE user_id = $1', [req.user.id]);
+    const empResult = await query(
+      `SELECT e.id, e.first_name, e.last_name, e.employee_code, u.email
+       FROM employees e
+       JOIN users u ON u.id = e.user_id
+       WHERE e.user_id = $1`,
+      [req.user.id],
+    );
     if (empResult.rows.length === 0) {
       return res.status(404).json({ message: 'Employee profile not found' });
     }
-    const employeeId = empResult.rows[0].id;
+    const employeeProfile = empResult.rows[0];
+    const employeeId = employeeProfile.id;
 
     const today = getDateKeyInOffset(new Date());
     
@@ -365,11 +373,18 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
   const { location, early_punch_out_reason, reason } = req.body;
   
   try {
-    const empResult = await query('SELECT id FROM employees WHERE user_id = $1', [req.user.id]);
+    const empResult = await query(
+      `SELECT e.id, e.first_name, e.last_name, e.employee_code, u.email
+       FROM employees e
+       JOIN users u ON u.id = e.user_id
+       WHERE e.user_id = $1`,
+      [req.user.id],
+    );
     if (empResult.rows.length === 0) {
       return res.status(404).json({ message: 'Employee profile not found' });
     }
-    const employeeId = empResult.rows[0].id;
+    const employeeProfile = empResult.rows[0];
+    const employeeId = employeeProfile.id;
 
     const today = getDateKeyInOffset(new Date());
     
@@ -490,6 +505,51 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
       newValues: earlyPunchOutCheck.cleanReason ? { early_punch_out_reason: earlyPunchOutCheck.cleanReason } : null,
       ipAddress: req.ip,
     });
+
+    // Notify company admin by email ONLY when the employee left early (not on time / not on Early Release day)
+    const notifyEarlyLeave = shouldNotifyAdminOnEarlyPunchOut({
+      isEarlyRelease,
+      earlyLeaveMinutes,
+      earlyEval,
+      earlyPunchOutReason: earlyPunchOutCheck.cleanReason,
+    });
+
+    if (notifyEarlyLeave) {
+      try {
+        const adminEmails = await getCompanyAdminEmails(req.companyId);
+        if (adminEmails) {
+          const empName = [employeeProfile.first_name, employeeProfile.last_name].filter(Boolean).join(' ') || employeeProfile.email || `Employee #${employeeId}`;
+          const empCodeLabel = employeeProfile.employee_code ? ` (${employeeProfile.employee_code})` : '';
+          const shiftLabel = shift?.name ? `${shift.name} (${String(shift.start_time || '').slice(0, 5)}–${String(shift.end_time || '').slice(0, 5)})` : 'Assigned Shift';
+          const workedStr = totalHours != null ? `${Number(totalHours).toFixed(2)} hrs` : '—';
+          const earlyMinsStr = earlyLeaveMinutes > 0 ? `${earlyLeaveMinutes} min(s) before shift end` : 'Below shift minimum hours';
+          const statusLabel = finalStatus === 'half_day' ? 'Half Day' : String(finalStatus || 'present');
+
+          await sendEmail({
+            to: adminEmails,
+            subject: `Early Punch-Out Alert: ${empName}${empCodeLabel} (${today})`,
+            text: [
+              `Employee Left Early Alert`,
+              ``,
+              `Employee: ${empName}${empCodeLabel}`,
+              `Email: ${employeeProfile.email || 'N/A'}`,
+              `Date: ${today}`,
+              `Shift: ${shiftLabel}`,
+              `Punch In: ${punchInTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`,
+              `Punch Out: ${punchOutTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`,
+              `Net Hours Worked: ${workedStr}`,
+              `Early Exit Details: ${earlyMinsStr}`,
+              `Marked Status: ${statusLabel}`,
+              `Reason: ${earlyPunchOutCheck.cleanReason || 'Not provided'}`,
+              `Location: ${location || 'N/A'}`,
+            ].join('\n'),
+            companyId: req.companyId,
+          });
+        }
+      } catch (emailErr) {
+        console.error('Early punch-out admin email alert failed:', emailErr.message);
+      }
+    }
 
     res.json(result.rows[0]);
   } catch (error) {

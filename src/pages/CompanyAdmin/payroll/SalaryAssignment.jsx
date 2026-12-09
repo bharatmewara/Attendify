@@ -74,12 +74,14 @@ export default function SalaryAssignment() {
   };
 
   const openEdit = (asgn) => {
+    const grossVal = asgn.gross_salary ?? (asgn.ctc ? Math.round((Number(asgn.ctc) / 12) * 100) / 100 : '');
+    const ctcVal = asgn.ctc ?? (grossVal ? Math.round(Number(grossVal) * 12 * 100) / 100 : '');
     setForm({
       employee_id:  asgn.employee_id,
       template_id:  asgn.template_id,
       effective_from: asgn.effective_from?.split('T')[0] ?? '',
-      ctc:          asgn.ctc ?? '',
-      gross_salary: asgn.gross_salary ?? '',
+      ctc:          ctcVal,
+      gross_salary: grossVal,
       payment_type: asgn.payment_type ?? 'bank_transfer',
       bank_account: asgn.bank_account ?? '',
       bank_ifsc:    asgn.bank_ifsc ?? '',
@@ -87,6 +89,18 @@ export default function SalaryAssignment() {
       notes:        asgn.notes ?? '',
     });
     setDialog({ open: true, mode: 'edit', data: asgn });
+  };
+
+  const handleGrossChange = (rawVal) => {
+    const num = Number(rawVal);
+    const derivedCtc = rawVal === '' ? '' : (Number.isFinite(num) ? String(Math.round(num * 12 * 100) / 100) : form.ctc);
+    setForm((p) => ({ ...p, gross_salary: rawVal, ctc: derivedCtc }));
+  };
+
+  const handleCtcChange = (rawVal) => {
+    const num = Number(rawVal);
+    const derivedGross = rawVal === '' ? '' : (Number.isFinite(num) ? String(Math.round((num / 12) * 100) / 100) : form.gross_salary);
+    setForm((p) => ({ ...p, ctc: rawVal, gross_salary: derivedGross }));
   };
 
   const openHistory = async (employeeId) => {
@@ -99,17 +113,21 @@ export default function SalaryAssignment() {
   };
 
   const handleSave = async () => {
-    if (!form.employee_id || !form.template_id || !form.effective_from || !form.ctc) {
-      setSnack({ open: true, msg: 'Employee, template, effective date, and CTC are required', sev: 'error' });
+    if (!form.employee_id || !form.template_id || !form.effective_from || (!form.ctc && !form.gross_salary)) {
+      setSnack({ open: true, msg: 'Employee, template, effective date, and Monthly Gross or CTC are required', sev: 'error' });
       return;
     }
+    const payload = {
+      ...form,
+      component_overrides: [],
+    };
     setSaving(true);
     try {
       if (dialog.mode === 'create') {
-        await apiRequest('/payroll/assignments', { method: 'POST', body: form });
+        await apiRequest('/payroll/assignments', { method: 'POST', body: payload });
         setSnack({ open: true, msg: 'Salary assigned successfully!', sev: 'success' });
       } else {
-        await apiRequest(`/payroll/assignments/${dialog.data.id}`, { method: 'PUT', body: form });
+        await apiRequest(`/payroll/assignments/${dialog.data.id}`, { method: 'PUT', body: payload });
         setSnack({ open: true, msg: 'Assignment updated!', sev: 'success' });
       }
       setDialog({ open: false });
@@ -285,17 +303,18 @@ export default function SalaryAssignment() {
             </Grid>
             <Grid item xs={12} sm={4}>
               <TextField
-                fullWidth label="Annual CTC" type="number" size="small" value={form.ctc}
-                onChange={e => setForm(p => ({ ...p, ctc: e.target.value }))}
+                fullWidth label="Monthly Gross" type="number" size="small" value={form.gross_salary}
+                onChange={e => handleGrossChange(e.target.value)}
                 InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
+                helperText="Auto-divides into template components"
               />
             </Grid>
             <Grid item xs={12} sm={4}>
               <TextField
-                fullWidth label="Monthly Gross" type="number" size="small" value={form.gross_salary}
-                onChange={e => setForm(p => ({ ...p, gross_salary: e.target.value }))}
+                fullWidth label="Annual CTC" type="number" size="small" value={form.ctc}
+                onChange={e => handleCtcChange(e.target.value)}
                 InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
-                helperText="Defaults to CTC/12 if blank"
+                helperText="Synced with Monthly Gross × 12"
               />
             </Grid>
 

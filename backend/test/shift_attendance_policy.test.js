@@ -4,6 +4,7 @@ import {
   calculateNetWorkingHours,
   evaluateEarlyPunchOutRequirement,
   resolveAttendanceStatusFromShift,
+  shouldNotifyAdminOnEarlyPunchOut,
 } from '../src/utils/shiftAttendancePolicy.js';
 
 const shift = { min_hours_full_day: 8, min_hours_half_day: 4, min_hours_absent: 4, break_duration_minutes: 0 };
@@ -47,4 +48,12 @@ test('early punch-out requires a valid reason when net hours are below shift min
   const earlyReleaseWaived = evaluateEarlyPunchOutRequirement({ shift, totalHours: 4, isEarlyRelease: true, reason: '' });
   assert.equal(earlyReleaseWaived.requiresReason, false);
   assert.equal(earlyReleaseWaived.valid, true);
+});
+
+test('admin email alert triggers ONLY when employee actually left early (never on-time or Early Release)', () => {
+  assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: false, earlyLeaveMinutes: 0, earlyEval: { action: 'none' }, earlyPunchOutReason: null }), false);
+  assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: true, earlyLeaveMinutes: 120, earlyPunchOutReason: 'Emergency' }), false);
+  assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: false, earlyLeaveMinutes: 10, earlyEval: { action: 'ignore' } }), false);
+  assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: false, earlyLeaveMinutes: 45, earlyEval: { action: 'none' } }), true);
+  assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: false, earlyLeaveMinutes: 0, earlyPunchOutReason: 'Doctor visit' }), true);
 });

@@ -27,9 +27,14 @@ function resolveComponentValue(component, resolvedMap, context = {}) {
       return Number(component.effective_value ?? component.default_value ?? 0);
 
     case 'percentage': {
-      const base = component.effective_percentage_of
-        ? (vars[component.effective_percentage_of.toLowerCase()] ?? 0)
-        : (vars['basic'] ?? vars['ctc'] ?? 0);
+      const pctOfRaw = component.effective_percentage_of ?? component.percentage_of;
+      const pctOf = pctOfRaw ? String(pctOfRaw).trim().toLowerCase() : '';
+      const selfCode = String(component.component_code || '').trim().toLowerCase();
+      const base = pctOf
+        ? (vars[pctOf] ?? 0)
+        : (selfCode === 'basic'
+            ? (vars['gross'] ?? vars['ctc'] ?? 0)
+            : (vars['basic'] ?? vars['gross'] ?? vars['ctc'] ?? 0));
       const pct = Number(component.effective_percentage ?? component.percentage_value ?? 0);
       return (pct / 100) * base;
     }
@@ -87,6 +92,133 @@ export async function getEmployeeSalaryAssignment(employeeId, companyId, periodE
   return result.rows[0] ?? null;
 }
 
+function isVariableDynamicComponent(comp) {
+  const code = String(comp?.component_code || '').toLowerCase();
+  const name = String(comp?.component_name || '').toLowerCase();
+  return (
+    comp?.calculation_type === 'dynamic'
+    || code === 'incentive'
+    || code === 'bonus'
+    || code === 'overtime'
+    || name.includes('incentive')
+    || name.includes('target achievement')
+  );
+}
+
+/**
+ * Resolve template components against an assigned Monthly Gross Salary & Annual CTC,
+ * ensuring non-dynamic earning components automatically divide to match Monthly Gross
+ * with paisa-exact precision (zero mismatch).
+ */
+export function resolveTemplateComponentsForGross(
+  components = [],
+  { grossSalary = 0, ctc = 0, componentOverrides = null, extraContext = {} } = {},
+) {
+  const targetGross = roundMoney(Number(grossSalary || (ctc ? Number(ctc) / 12 : 0)));
+  const targetCtc = roundMoney(Number(ctc || targetGross * 12));
+
+  const overrideMap = new Map();
+  if (Array.isArray(componentOverrides)) {
+    for (const ov of componentOverrides) {
+      if (ov && ov.component_id != null && ov.amount !== '' && ov.amount != null && Number.isFinite(Number(ov.amount))) {
+        overrideMap.set(Number(ov.component_id), roundMoney(Number(ov.amount)));
+      }
+    }
+  }
+
+  // Build effective component list (applying any per-assignment fixed overrides on matching component IDs)
+  const effectiveComps = components.map((comp) => {
+    const ovAmt = overrideMap.get(Number(comp.component_id ?? comp.id));
+    if (ovAmt !== undefined && comp.component_type === 'earning' && !isVariableDynamicComponent(comp)) {
+      return {
+        ...comp,
+        calculation_type: 'fixed',
+        effective_value: ovAmt,
+        default_value: ovAmt,
+      };
+    }
+    return comp;
+  });
+
+  const baseCtx = {
+    ctc: targetCtc,
+    gross: targetGross,
+    gross_salary: targetGross,
+    ...extraContext,
+  };
+
+  const initialResolved = resolveAllComponents(effectiveComps, baseCtx);
+  const compMetaById = new Map(effectiveComps.map((c) => [c.component_id ?? c.id, c]));
+
+  // Reconcile fixed contractual earning components against targetGross (skip if explicit overrides match)
+  const fixedEarnings = initialResolved.filter(
+    (c) => c.component_type === 'earning' && !isVariableDynamicComponent(compMetaById.get(c.component_id) || c),
+  );
+
+  if (targetGross > 0 && fixedEarnings.length > 0) {
+    const targetPaise = toPaise(targetGross);
+    const currentPaise = fixedEarnings.reduce((sum, c) => sum + toPaise(c.amount), 0);
+
+    if (currentPaise !== targetPaise) {
+      // Case 1: Template has zero-value fixed balancing component (e.g. Special Allowance = 0) & remainder > 0
+      const zeroFixedBalancers = fixedEarnings.filter((c) => {
+        const meta = compMetaById.get(c.component_id);
+        return meta?.calculation_type === 'fixed' && toPaise(c.amount) === 0;
+      });
+
+      if (zeroFixedBalancers.length > 0 && currentPaise < targetPaise) {
+        const diffPaise = targetPaise - currentPaise;
+        const perSlot = Math.floor(diffPaise / zeroFixedBalancers.length);
+        let rem = diffPaise - perSlot * zeroFixedBalancers.length;
+        zeroFixedBalancers.forEach((slot, idx) => {
+          const add = perSlot + (idx === zeroFixedBalancers.length - 1 ? rem : 0);
+          slot.amount = fromPaise(add);
+        });
+      } else if (currentPaise > 0) {
+        // Case 2: Scale proportionally so relative ratios are preserved and total === targetGross exact
+        let allocatedPaise = 0;
+        fixedEarnings.forEach((comp, idx) => {
+          if (idx === fixedEarnings.length - 1) {
+            comp.amount = fromPaise(Math.max(0, targetPaise - allocatedPaise));
+          } else {
+            const p = Math.round((toPaise(comp.amount) * targetPaise) / currentPaise);
+            comp.amount = fromPaise(p);
+            allocatedPaise += p;
+          }
+        });
+      } else {
+        // Case 3: Every earning defaulted to 0 -> split evenly across active earning components
+        const perSlot = Math.floor(targetPaise / fixedEarnings.length);
+        let rem = targetPaise - perSlot * fixedEarnings.length;
+        fixedEarnings.forEach((comp, idx) => {
+          comp.amount = fromPaise(perSlot + (idx === fixedEarnings.length - 1 ? rem : 0));
+        });
+      }
+    }
+  }
+
+  // Re-evaluate deduction components using final divided earning component context
+  const finalEarningContext = { ...baseCtx };
+  for (const c of initialResolved) {
+    if (c.component_type === 'earning' && c.component_code) {
+      finalEarningContext[c.component_code.toLowerCase()] = Number(c.amount || 0);
+    }
+  }
+
+  const deductionComps = effectiveComps.filter((c) => c.component_type === 'deduction');
+  if (deductionComps.length > 0) {
+    const resolvedDeds = resolveAllComponents(deductionComps, finalEarningContext);
+    const dedMap = new Map(resolvedDeds.map((d) => [d.component_id, d.amount]));
+    for (const c of initialResolved) {
+      if (c.component_type === 'deduction' && dedMap.has(c.component_id)) {
+        c.amount = dedMap.get(c.component_id);
+      }
+    }
+  }
+
+  return initialResolved;
+}
+
 /**
  * Resolve an employee's active salary assignment + components (with legacy salary_structures fallback)
  * for admin profile / overview display without duplicating formula logic.
@@ -128,15 +260,15 @@ export async function getEmployeeSalarySummary(employeeId, companyId, asOfDate =
   const assignment = assignmentResult.rows[0];
   if (assignment) {
     const rawComponents = await getTemplateComponents(assignment.template_id, assignment.company_id);
-    const context = {
+    const grossSalary = Number(assignment.gross_salary || (assignment.ctc ? Number(assignment.ctc) / 12 : 0));
+    const components = resolveTemplateComponentsForGross(rawComponents, {
+      grossSalary,
       ctc: Number(assignment.ctc || 0),
-      gross: Number(assignment.gross_salary || 0),
-      gross_salary: Number(assignment.gross_salary || 0),
-    };
-    const components = resolveAllComponents(rawComponents, context);
-    const basicComp = components.find((c) => c.component_code?.toLowerCase() === 'basic');
+      componentOverrides: assignment.component_overrides,
+    });
+    const basicComp = components.find((c) => c.component_code?.toLowerCase() === 'basic' || c.component_name?.toLowerCase().includes('basic'));
     const resolvedEarningsGross = components
-      .filter((c) => c.component_type === 'earning')
+      .filter((c) => c.component_type === 'earning' && c.calculation_type !== 'dynamic')
       .reduce((sum, c) => sum + Number(c.amount || 0), 0);
 
     return {
@@ -146,7 +278,7 @@ export async function getEmployeeSalarySummary(employeeId, companyId, asOfDate =
       template_name: assignment.template_name,
       template_description: assignment.template_description || null,
       ctc: Number(assignment.ctc || 0),
-      gross_salary: Number(assignment.gross_salary || resolvedEarningsGross || 0),
+      gross_salary: roundMoney(grossSalary || resolvedEarningsGross || 0),
       basic_salary: Number(basicComp?.amount ?? 0),
       payment_type: assignment.payment_type || 'bank_transfer',
       effective_from: assignment.effective_from,
@@ -177,7 +309,7 @@ export async function getEmployeeSalarySummary(employeeId, companyId, asOfDate =
   };
 }
 
-async function getTemplateComponents(templateId, companyId) {
+export async function getTemplateComponents(templateId, companyId) {
   const result = await query(
     `SELECT
        sc.id, sc.component_name, sc.component_code, sc.component_type,
@@ -479,9 +611,9 @@ export async function calculateEmployeePayroll({
   }
   const totalExpectedHours = roundMoney(effectiveWorkingDays * expectedDailyHours);
 
-  // 5. Resolve Template Salary Components
+  // 5. Resolve Template Salary Components (auto-reconciled to assigned Monthly Gross)
   const ctc = Number(assignment.ctc ?? 0);
-  const grossSalary = Number(assignment.gross_salary ?? ctc);
+  const grossSalary = Number(assignment.gross_salary ?? (ctc ? ctc / 12 : 0));
   const dailyRate = effectiveWorkingDays > 0 ? grossSalary / effectiveWorkingDays : 0;
 
   // Prorate earnings ONLY for partial-month active employment (mid-month joining or exit).
@@ -513,10 +645,7 @@ export async function calculateEmployeePayroll({
     reconciled.presentDays + reconciled.paidLeaveDays + reconciled.halfDays * 0.5,
   );
 
-  const baseContext = {
-    ctc,
-    gross: grossSalary,
-    gross_salary: grossSalary,
+  const extraContext = {
     working_days: effectiveWorkingDays,
     present_days: reconciled.presentDays,
     paid_days: paidDaysForEarnings,
@@ -524,7 +653,12 @@ export async function calculateEmployeePayroll({
     incentive: incentiveTotal,
   };
 
-  const resolvedComponents = resolveAllComponents(components, baseContext);
+  const resolvedComponents = resolveTemplateComponentsForGross(components, {
+    grossSalary,
+    ctc,
+    componentOverrides: assignment.component_overrides,
+    extraContext,
+  });
   const earningComponents = resolvedComponents.filter((c) => c.component_type === 'earning');
   const templateDeductions = resolvedComponents.filter((c) => c.component_type === 'deduction');
 

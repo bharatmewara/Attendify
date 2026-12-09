@@ -33,6 +33,8 @@ import {
 import {
   Close,
   Visibility,
+  VisibilityOff,
+  ContentCopy,
   Download,
   InsertDriveFile,
   MoreVert,
@@ -133,6 +135,7 @@ export default function MyClients() {
   const [dateTo,            setDateTo]            = useState('');
   const [repeatOnly,        setRepeatOnly]        = useState(false);
   const [expandedRows,      setExpandedRows]      = useState({});
+  const [visiblePasswords,  setVisiblePasswords]  = useState({});
   const [message,           setMessage]           = useState({ type: '', text: '' });
   const [clientDialogOpen,  setClientDialogOpen]  = useState(false);
   const [selectedClient,    setSelectedClient]    = useState(null);
@@ -160,6 +163,19 @@ export default function MyClients() {
       ...prev,
       [clientKey]: !prev[clientKey],
     }));
+  };
+
+  const togglePasswordVisibility = (clientKey) => {
+    setVisiblePasswords((prev) => ({
+      ...prev,
+      [clientKey]: !prev[clientKey],
+    }));
+  };
+
+  const copyToClipboard = (value, label) => {
+    if (!value) return;
+    navigator.clipboard?.writeText(String(value));
+    setMessage({ type: 'success', text: `${label} copied to clipboard.` });
   };
 
   const applyQuickRange = (range) => {
@@ -198,6 +214,7 @@ export default function MyClients() {
       { label: 'Mobile no',               value: 'client_mobile_1' },
       { label: 'Mobile no 2',             value: 'client_mobile_2' },
       { label: 'Email',                   value: 'client_email' },
+      { label: 'Username',                value: (r) => r.client_panel_username || r.client_username || '' },
       { label: 'Is Repeat Client',        value: (r) => r.is_repeat_client ? 'Yes' : 'No' },
       { label: 'Total Purchases',         value: (r) => r.total_purchases || r.submissions_count || 1 },
       { label: 'Repeat Interval (days)',  value: (r) => r.repeat_interval_days != null ? r.repeat_interval_days : '—' },
@@ -342,6 +359,8 @@ export default function MyClients() {
                       Client Name
                     </TableCell>
                     <TableCell sx={{ minWidth: 190 }}>Contact (Mobile & Email)</TableCell>
+                    <TableCell sx={{ minWidth: 140 }}>Username</TableCell>
+                    <TableCell sx={{ minWidth: 150 }}>Password</TableCell>
                     <TableCell sx={{ minWidth: 120 }}>Client Status</TableCell>
                     <TableCell align="center" sx={{ minWidth: 80 }}>Purchases</TableCell>
                     <TableCell align="right" sx={{ minWidth: 140 }}>Total Sales / Received</TableCell>
@@ -373,6 +392,43 @@ export default function MyClients() {
                             {row.client_email ? (
                               <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{row.client_email}</Typography>
                             ) : null}
+                          </TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                            {row.client_panel_username || row.client_username ? (
+                              <Stack direction="row" spacing={0.5} alignItems="center">
+                                <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                                  {row.client_panel_username || row.client_username}
+                                </Typography>
+                                <Tooltip title="Copy username">
+                                  <IconButton size="small" onClick={() => copyToClipboard(row.client_panel_username || row.client_username, 'Username')}>
+                                    <ContentCopy sx={{ fontSize: 13 }} />
+                                  </IconButton>
+                                </Tooltip>
+                              </Stack>
+                            ) : (
+                              <Typography variant="caption" color="text.secondary">—</Typography>
+                            )}
+                          </TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                            {row.client_panel_password ? (
+                              <Stack direction="row" spacing={0.5} alignItems="center">
+                                <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                                  {visiblePasswords[row.client_key] ? row.client_panel_password : '••••••••'}
+                                </Typography>
+                                <Tooltip title={visiblePasswords[row.client_key] ? 'Hide password' : 'Show password'}>
+                                  <IconButton size="small" onClick={() => togglePasswordVisibility(row.client_key)}>
+                                    {visiblePasswords[row.client_key] ? <VisibilityOff sx={{ fontSize: 15 }} /> : <Visibility sx={{ fontSize: 15 }} />}
+                                  </IconButton>
+                                </Tooltip>
+                                <Tooltip title="Copy password">
+                                  <IconButton size="small" onClick={() => copyToClipboard(row.client_panel_password, 'Password')}>
+                                    <ContentCopy sx={{ fontSize: 13 }} />
+                                  </IconButton>
+                                </Tooltip>
+                              </Stack>
+                            ) : (
+                              <Typography variant="caption" color="text.secondary">—</Typography>
+                            )}
                           </TableCell>
                           <TableCell>
                             {row.is_repeat_client ? (
@@ -423,7 +479,7 @@ export default function MyClients() {
 
                         {/* Collapsible Hierarchical Order History */}
                         <TableRow key={`${row.client_key}-details`}>
-                          <TableCell colSpan={11} sx={{ p: 0, bgcolor: '#F8FAFC' }}>
+                          <TableCell colSpan={13} sx={{ p: 0, bgcolor: '#F8FAFC' }}>
                             <Collapse in={isExpanded} timeout="auto" unmountOnExit>
                               <Box
                                 sx={{
@@ -472,6 +528,8 @@ export default function MyClients() {
                                         <TableCell sx={{ minWidth: 95 }}>Date</TableCell>
                                         <TableCell sx={{ minWidth: 140 }}>Product</TableCell>
                                         <TableCell sx={{ minWidth: 90 }}>Package</TableCell>
+                                        <TableCell sx={{ minWidth: 110 }}>Username</TableCell>
+                                        <TableCell sx={{ minWidth: 120 }}>Password</TableCell>
                                         <TableCell align="right" sx={{ minWidth: 80 }}>SMS Qty</TableCell>
                                         <TableCell align="right" sx={{ minWidth: 70 }}>Rate</TableCell>
                                         <TableCell align="right" sx={{ minWidth: 90 }}>Net Price</TableCell>
@@ -495,6 +553,8 @@ export default function MyClients() {
                                           <TableCell>
                                             <Chip size="small" label={order.package_type} variant="outlined" sx={{ textTransform: 'capitalize' }} />
                                           </TableCell>
+                                          <TableCell sx={{ fontFamily: 'monospace' }}>{order.client_panel_username || '—'}</TableCell>
+                                          <TableCell sx={{ fontFamily: 'monospace' }}>{order.client_panel_password || '—'}</TableCell>
                                           <TableCell align="right">{order.sms_quantity ?? '—'}</TableCell>
                                           <TableCell align="right">{order.rate != null ? order.rate : '—'}</TableCell>
                                           <TableCell align="right">{`${RUPEE}${formatMoney(order.price)}`}</TableCell>
@@ -586,6 +646,8 @@ export default function MyClients() {
                     <Typography><strong>Mobile 2:</strong> {selectedClient.client_mobile_2 || 'N/A'}</Typography>
                     <Typography><strong>Email:</strong> {selectedClient.client_email || 'N/A'}</Typography>
                     <Typography><strong>Location:</strong> {selectedClient.last_location || 'N/A'}</Typography>
+                    <Typography><strong>Username:</strong> {selectedClient.client_panel_username || selectedClient.client_username || 'N/A'}</Typography>
+                    <Typography><strong>Password:</strong> {selectedClient.client_panel_password || 'N/A'}</Typography>
                   </Paper>
                 </Grid>
                 <Grid item xs={12} sm={6}>

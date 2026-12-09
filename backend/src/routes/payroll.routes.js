@@ -24,7 +24,12 @@ import {
 } from '../middleware/auth.middleware.js';
 import { autoMarkAbsent } from '../utils/attendanceHelper.js';
 import { sendEmail } from '../utils/email.js';
-import { runPayrollCycle, calculateEmployeePayroll } from '../services/payrollEngine.js';
+import {
+  runPayrollCycle,
+  calculateEmployeePayroll,
+  getTemplateComponents,
+  resolveTemplateComponentsForGross,
+} from '../services/payrollEngine.js';
 import { validateFormula } from '../services/formulaParser.js';
 import { writePayrollAudit, getRequestMeta } from '../utils/payrollAudit.js';
 import { evaluateSingleDeductionPolicy } from '../services/deductionEngine.js';
@@ -707,15 +712,100 @@ router.get('/assignments/:employeeId', authenticate, tenantIsolation, requireCom
   }
 });
 
+const parseOptionalMoney = (value) => {
+  if (value === '' || value === null || value === undefined) return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? roundMoney(num) : NaN;
+};
+
+const normalizeSalaryPair = (rawCtc, rawGross) => {
+  let ctc = parseOptionalMoney(rawCtc);
+  let gross = parseOptionalMoney(rawGross);
+  if (Number.isNaN(ctc) || Number.isNaN(gross)) {
+    return { error: 'CTC and Monthly Gross must be valid numbers.' };
+  }
+  if ((ctc !== null && ctc < 0) || (gross !== null && gross < 0)) {
+    return { error: 'CTC and Monthly Gross cannot be negative.' };
+  }
+  if (gross === null && ctc !== null) gross = roundMoney(ctc / 12);
+  if (ctc === null && gross !== null) ctc = roundMoney(gross * 12);
+  return { ctc, gross_salary: gross };
+};
+
+router.post('/assignments/preview-breakdown', authenticate, tenantIsolation, requireCompanyContext, async (req, res) => {
+  const { template_id, ctc, gross_salary, component_overrides } = req.body;
+  if (!template_id) {
+    return res.status(400).json({ message: 'template_id is required' });
+  }
+  const pair = normalizeSalaryPair(ctc, gross_salary);
+  if (pair.error) {
+    return res.status(400).json({ message: pair.error });
+  }
+  try {
+    const rawComponents = await getTemplateComponents(Number(template_id), req.companyId);
+    const resolved = resolveTemplateComponentsForGross(rawComponents, {
+      grossSalary: pair.gross_salary || 0,
+      ctc: pair.ctc || 0,
+      componentOverrides: Array.isArray(component_overrides) ? component_overrides : null,
+    });
+    const fixedEarnings = resolved.filter((c) => c.component_type === 'earning' && c.calculation_type !== 'dynamic');
+    const totalAllocated = roundMoney(fixedEarnings.reduce((s, c) => s + Number(c.amount || 0), 0));
+    const targetGross = roundMoney(pair.gross_salary || 0);
+    const diff = roundMoney(targetGross - totalAllocated);
+
+    res.json({
+      gross_salary: targetGross,
+      ctc: roundMoney(pair.ctc || 0),
+      components: resolved,
+      total_allocated_earnings: totalAllocated,
+      difference: diff,
+      is_matched: fixedEarnings.length === 0 || targetGross === 0 || Math.abs(diff) <= 0.01,
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 router.post('/assignments', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
   const {
     employee_id, template_id, effective_from, ctc,
     gross_salary, payment_type = 'bank_transfer',
     bank_account, bank_ifsc, bank_name, notes,
+    component_overrides = [],
   } = req.body;
 
-  if (!employee_id || !template_id || !effective_from || !ctc) {
-    return res.status(400).json({ message: 'employee_id, template_id, effective_from, ctc are required' });
+  const pair = normalizeSalaryPair(ctc, gross_salary);
+  if (pair.error) {
+    return res.status(400).json({ message: pair.error });
+  }
+  if (!employee_id || !template_id || !effective_from || (!pair.ctc && !pair.gross_salary)) {
+    return res.status(400).json({ message: 'employee_id, template_id, effective_from, and ctc or gross_salary are required' });
+  }
+
+  const normalizedOverrides = Array.isArray(component_overrides)
+    ? component_overrides
+        .filter((o) => o && o.component_id != null && o.amount !== '' && o.amount != null && Number.isFinite(Number(o.amount)))
+        .map((o) => ({ component_id: Number(o.component_id), component_code: o.component_code || null, amount: roundMoney(Number(o.amount)) }))
+    : [];
+
+  if (normalizedOverrides.length > 0 && pair.gross_salary > 0) {
+    const rawComponents = await getTemplateComponents(Number(template_id), req.companyId);
+    const resolvedCheck = resolveTemplateComponentsForGross(rawComponents, {
+      grossSalary: pair.gross_salary,
+      ctc: pair.ctc,
+      componentOverrides: normalizedOverrides,
+    });
+    const earnedTotal = roundMoney(
+      resolvedCheck
+        .filter((c) => c.component_type === 'earning' && c.calculation_type !== 'dynamic')
+        .reduce((s, c) => s + Number(c.amount || 0), 0),
+    );
+    const ovTotal = roundMoney(normalizedOverrides.reduce((s, o) => s + Number(o.amount || 0), 0));
+    if (Math.abs(ovTotal - pair.gross_salary) > 0.01 && Math.abs(earnedTotal - pair.gross_salary) > 0.01) {
+      return res.status(400).json({
+        message: `Allocated salary components total (₹${ovTotal}) must equal Monthly Gross Salary (₹${pair.gross_salary}).`,
+      });
+    }
   }
 
   const client = await pool.connect();
@@ -733,12 +823,12 @@ router.post('/assignments', authenticate, authorize('company_admin', 'super_admi
     const result = await client.query(
       `INSERT INTO employee_salary_assignments
          (company_id, employee_id, template_id, effective_from, ctc, gross_salary,
-          payment_type, bank_account, bank_ifsc, bank_name, notes, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+          payment_type, bank_account, bank_ifsc, bank_name, notes, component_overrides, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)
        RETURNING *`,
-      [req.companyId, employee_id, template_id, effective_from, ctc,
-       gross_salary ?? ctc, payment_type, bank_account ?? null, bank_ifsc ?? null,
-       bank_name ?? null, notes ?? null, req.user.id],
+      [req.companyId, employee_id, template_id, effective_from, pair.ctc,
+       pair.gross_salary, payment_type, bank_account ?? null, bank_ifsc ?? null,
+       bank_name ?? null, notes ?? null, JSON.stringify(normalizedOverrides), req.user.id],
     );
 
     await client.query('COMMIT');
@@ -759,8 +849,39 @@ router.post('/assignments', authenticate, authorize('company_admin', 'super_admi
 });
 
 router.put('/assignments/:id', authenticate, authorize('company_admin', 'super_admin'), tenantIsolation, requireCompanyContext, async (req, res) => {
-  const { template_id, effective_from, ctc, gross_salary, payment_type, bank_account, bank_ifsc, bank_name, notes } = req.body;
+  const { template_id, effective_from, ctc, gross_salary, payment_type, bank_account, bank_ifsc, bank_name, notes, component_overrides } = req.body;
+  const pair = normalizeSalaryPair(ctc, gross_salary);
+  if (pair.error) {
+    return res.status(400).json({ message: pair.error });
+  }
+
+  const normalizedOverrides = Array.isArray(component_overrides)
+    ? component_overrides
+        .filter((o) => o && o.component_id != null && o.amount !== '' && o.amount != null && Number.isFinite(Number(o.amount)))
+        .map((o) => ({ component_id: Number(o.component_id), component_code: o.component_code || null, amount: roundMoney(Number(o.amount)) }))
+    : null;
+
   try {
+    const existingRes = await query(
+      `SELECT * FROM employee_salary_assignments WHERE id = $1 AND company_id = $2`,
+      [req.params.id, req.companyId],
+    );
+    if (!existingRes.rows.length) {
+      return res.status(404).json({ message: 'Assignment not found' });
+    }
+    const cur = existingRes.rows[0];
+    const targetGross = pair.gross_salary ?? Number(cur.gross_salary || 0);
+    const targetTemplate = template_id ?? cur.template_id;
+
+    if (normalizedOverrides && normalizedOverrides.length > 0 && targetGross > 0) {
+      const ovTotal = roundMoney(normalizedOverrides.reduce((s, o) => s + Number(o.amount || 0), 0));
+      if (Math.abs(ovTotal - targetGross) > 0.01) {
+        return res.status(400).json({
+          message: `Allocated salary components total (₹${ovTotal}) must equal Monthly Gross Salary (₹${targetGross}).`,
+        });
+      }
+    }
+
     const result = await query(
       `UPDATE employee_salary_assignments SET
          template_id    = COALESCE($1, template_id),
@@ -772,12 +893,12 @@ router.put('/assignments/:id', authenticate, authorize('company_admin', 'super_a
          bank_ifsc    = COALESCE($7, bank_ifsc),
          bank_name    = COALESCE($8, bank_name),
          notes        = COALESCE($9, notes),
+         component_overrides = COALESCE($10::jsonb, component_overrides),
          updated_at   = now()
-       WHERE id = $10 AND company_id = $11
+       WHERE id = $11 AND company_id = $12
        RETURNING *`,
-      [template_id, effective_from, ctc, gross_salary, payment_type, bank_account, bank_ifsc, bank_name, notes, req.params.id, req.companyId],
+      [targetTemplate, effective_from, pair.ctc, pair.gross_salary, payment_type, bank_account, bank_ifsc, bank_name, notes, normalizedOverrides !== null ? JSON.stringify(normalizedOverrides) : null, req.params.id, req.companyId],
     );
-    if (result.rows.length === 0) return res.status(404).json({ message: 'Assignment not found' });
     res.json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ message: err.message });
