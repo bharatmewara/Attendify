@@ -13,6 +13,7 @@
  */
 
 import { query } from '../db.js';
+import { loadCompanyWeekoffConfig, evaluateDateWeekoff } from '../utils/weekoffHelper.js';
 
 const ACTIVE_EMPLOYEE_FILTER_SQL =
   " AND e.deleted_at IS NULL AND e.status = 'active' AND COALESCE(u.is_active, TRUE) = TRUE";
@@ -77,6 +78,27 @@ export async function autoMarkAbsentService({ companyId, employeeId = null, star
   const end = normalizeDateKey(endDate);
 
   try {
+    const { rule, overridesMap } = await loadCompanyWeekoffConfig(companyId, start, end);
+    const companyOffDates = [];
+    const workingOverrideDates = [];
+
+    // Collect explicit overrides & explicit company weekly-off dates across [start, end]
+    const cur = new Date(`${start}T00:00:00Z`);
+    const endDt = new Date(`${end}T00:00:00Z`);
+    while (!Number.isNaN(cur.getTime()) && !Number.isNaN(endDt.getTime()) && cur <= endDt) {
+      const k = cur.toISOString().slice(0, 10);
+      const ov = overridesMap.get(k);
+      if (ov?.day_type === 'working_day') {
+        workingOverrideDates.push(k);
+      } else if (ov?.day_type === 'week_off') {
+        companyOffDates.push(k);
+      } else if (rule?.hasExplicitRule) {
+        const evalRes = evaluateDateWeekoff({ dateStr: k, rule, overridesMap });
+        if (evalRes.isWeeklyOff) companyOffDates.push(k);
+      }
+      cur.setUTCDate(cur.getUTCDate() + 1);
+    }
+
     const sql = `
       INSERT INTO attendance_records (employee_id, company_id, work_date, status)
       SELECT e.id, e.company_id, gs.date::date, 'absent'
@@ -106,10 +128,17 @@ export async function autoMarkAbsentService({ companyId, employeeId = null, star
             OR (e.exit_date IS NULL AND e.deleted_at IS NULL AND gs.date::date <= e.updated_at::date)
           ))
         )
-        -- Shift working day check (if shift exists with working_days array)
+        -- Company Week-Off Overrides & Rules (never mark absent on declared week-offs/Sundays; always allow declared working days)
+        AND NOT (gs.date::date = ANY($5::date[]))
         AND (
-          s.working_days IS NULL 
-          OR s.working_days @> jsonb_build_array(to_char(gs.date, 'FMDay'))
+          gs.date::date = ANY($6::date[])
+          OR $7::boolean = TRUE
+          OR (
+            (s.working_days IS NULL OR s.working_days @> jsonb_build_array(to_char(gs.date, 'FMDay')))
+            AND NOT (
+              COALESCE(s.weekly_off_days, '[]'::jsonb) @> jsonb_build_array(to_char(gs.date, 'FMDay'))
+            )
+          )
         )
         -- Not a company holiday
         AND NOT EXISTS (
@@ -131,7 +160,15 @@ export async function autoMarkAbsentService({ companyId, employeeId = null, star
       ON CONFLICT (employee_id, work_date) DO NOTHING
     `;
 
-    const result = await query(sql, [companyId, start, end, employeeId]);
+    const result = await query(sql, [
+      companyId,
+      start,
+      end,
+      employeeId,
+      companyOffDates,
+      workingOverrideDates,
+      Boolean(rule?.hasExplicitRule),
+    ]);
     return result.rowCount || 0;
   } catch (error) {
     console.error('Error in autoMarkAbsentService:', error.message);
@@ -189,19 +226,20 @@ export async function getAttendanceSummaryService({
 
   const sql = `
     SELECT
-      COUNT(*) FILTER (WHERE ar.status = 'present')::int AS present_count,
-      COUNT(*) FILTER (WHERE ar.status = 'absent')::int AS absent_count,
+      COUNT(*) FILTER (WHERE ar.status = 'present' OR ((COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AND ar.punch_in_time IS NOT NULL))::int AS present_count,
+      COUNT(*) FILTER (WHERE ar.status = 'absent' AND NOT ((COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AND ar.punch_in_time IS NOT NULL))::int AS absent_count,
       COUNT(*) FILTER (WHERE ar.status = 'on_leave')::int AS leave_count,
-      COUNT(*) FILTER (WHERE ar.status = 'half_day')::int AS half_day_count,
+      COUNT(*) FILTER (WHERE ar.status = 'half_day' AND NOT ((COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AND ar.punch_in_time IS NOT NULL))::int AS half_day_count,
       COUNT(*) FILTER (WHERE ar.status = 'on_duty')::int AS od_count,
       COUNT(*) FILTER (WHERE ar.late_minutes > 0)::int AS late_count,
-      COUNT(*) FILTER (WHERE ar.punch_in_time IS NOT NULL AND ar.punch_out_time IS NULL AND ar.work_date < CURRENT_DATE)::int AS missing_punch_count,
+      COUNT(*) FILTER (WHERE ar.punch_in_time IS NOT NULL AND ar.punch_out_time IS NULL AND COALESCE(ar.is_early_release, FALSE) = FALSE AND cer.id IS NULL AND ar.work_date < CURRENT_DATE)::int AS missing_punch_count,
       COUNT(DISTINCT ar.work_date)::int AS working_days_count,
       COALESCE(SUM(ar.late_minutes), 0)::int AS total_late_minutes,
       COALESCE(SUM(ar.total_hours), 0)::decimal(10,2) AS total_hours
     FROM attendance_records ar
     JOIN employees e ON ar.employee_id = e.id
     LEFT JOIN users u ON e.user_id = u.id
+    LEFT JOIN company_early_releases cer ON cer.company_id = ar.company_id AND cer.release_date = ar.work_date
     WHERE ar.company_id = $1::int
       ${dateCondition}
       ${empFilter}
@@ -456,9 +494,16 @@ export async function getDayWiseGroupedAttendanceService({
       ar.total_hours,
       ar.late_minutes,
       ar.early_leave_minutes,
-      ar.status,
-      ar.hl_applied,
-      ar.is_early_release,
+      CASE
+        WHEN (COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AND ar.punch_in_time IS NOT NULL THEN 'present'
+        ELSE ar.status
+      END AS status,
+      CASE
+        WHEN (COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AND ar.punch_in_time IS NOT NULL THEN FALSE
+        ELSE ar.hl_applied
+      END AS hl_applied,
+      (COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AS is_early_release,
+      cer.reason AS early_release_reason,
       ar.early_punch_out_reason,
       ar.notes,
       e.first_name,
@@ -469,6 +514,7 @@ export async function getDayWiseGroupedAttendanceService({
     FROM attendance_records ar
     JOIN employees e ON ar.employee_id = e.id
     LEFT JOIN users u ON e.user_id = u.id
+    LEFT JOIN company_early_releases cer ON cer.company_id = ar.company_id AND cer.release_date = ar.work_date
     LEFT JOIN departments d ON e.department_id = d.id
     LEFT JOIN designations ds ON e.designation_id = ds.id
     WHERE ar.company_id = $1::int
@@ -477,7 +523,15 @@ export async function getDayWiseGroupedAttendanceService({
     ORDER BY ar.work_date DESC, e.first_name ASC, e.last_name ASC
   `;
 
-  const recordsResult = await query(finalRecordsSql, recordsParams);
+  const [recordsResult, weekoffCfg, holidayRowsRes] = await Promise.all([
+    query(finalRecordsSql, recordsParams),
+    loadCompanyWeekoffConfig(companyId, start, end),
+    query(
+      `SELECT holiday_date FROM holidays WHERE company_id = $1::int AND holiday_date = ANY($2::date[])`,
+      [companyId, pageDates],
+    ),
+  ]);
+  const holidaySet = new Set((holidayRowsRes.rows || []).map((h) => normalizeDateKey(h.holiday_date)));
 
   // Group by date
   const groupsMap = new Map();
@@ -522,14 +576,21 @@ export async function getDayWiseGroupedAttendanceService({
       group.summary.late += 1;
     }
 
-    if (row.punch_in_time && !row.punch_out_time && dKey < todayStr) {
+    if (row.punch_in_time && !row.punch_out_time && !row.is_early_release && dKey < todayStr) {
       group.summary.missing_punch += 1;
     }
   }
 
-  // Reconcile missing active eligible employees for each day
+  // Reconcile missing active eligible employees for each day (skip holidays & weekly offs unless declared working)
   for (const dateKey of pageDates) {
     if (!groupsMap.has(dateKey)) continue;
+    if (holidaySet.has(dateKey)) continue;
+    const weekoffEval = evaluateDateWeekoff({
+      dateStr: dateKey,
+      rule: weekoffCfg.rule,
+      overridesMap: weekoffCfg.overridesMap,
+    });
+    if (weekoffEval.isWeeklyOff) continue;
     const group = groupsMap.get(dateKey);
 
     const missingEmpSql = `

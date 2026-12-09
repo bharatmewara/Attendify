@@ -107,32 +107,64 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
       : 'Employee Portal';
 
   const content = (
-    <Box sx={{ height: '100%', bgcolor: '#0F172A', color: '#E2E8F0', display: 'flex', flexDirection: 'column', overflow: 'auto' }}>
-      <Box sx={{ p: 2, pb: 1.5, flexShrink: 0, borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-        <Stack direction="row" spacing={1.5} alignItems="center">
+    <Box
+      sx={{
+        height: '100%',
+        bgcolor: '#FFFFFF',
+        color: '#1E293B',
+        display: 'flex',
+        flexDirection: 'column',
+        position: 'relative',
+        overflow: 'hidden',
+        borderRight: '1px solid #E2E8F0',
+      }}
+    >
+      {/* Brand Header */}
+      <Box
+        sx={{
+          px: 2.5,
+          pt: 2.5,
+          pb: 2,
+          flexShrink: 0,
+          borderBottom: '1px solid #F1F5F9',
+          textAlign: 'center',
+        }}
+      >
+        <Stack spacing={1} alignItems="center">
           {logoSrc ? (
-            <Avatar
+            <Box
+              component="img"
               src={logoSrc}
-              variant="rounded"
+              alt={brandName}
               sx={{
-                width: 44,
-                height: 44,
-                bgcolor: 'white',
-                borderRadius: 2,
-                p: 0.5,
+                height: 52,
+                maxWidth: 160,
                 objectFit: 'contain',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.25)',
-                flexShrink: 0,
               }}
             />
-          ) : null}
-          <Box sx={{ minWidth: 0, flex: 1 }}>
+          ) : (
+            <Avatar
+              variant="rounded"
+              sx={{
+                width: 48,
+                height: 48,
+                background: 'linear-gradient(135deg, #4F46E5 0%, #9333EA 100%)',
+                color: '#FFFFFF',
+                fontWeight: 800,
+                borderRadius: 2.5,
+                boxShadow: '0 4px 12px rgba(79, 70, 229, 0.25)',
+              }}
+            >
+              {String(brandName || 'A').charAt(0).toUpperCase()}
+            </Avatar>
+          )}
+          <Box sx={{ minWidth: 0, width: '100%' }}>
             <Typography
               fontWeight={800}
               sx={{
-                fontSize: '0.95rem',
-                lineHeight: 1.25,
-                color: '#F8FAFC',
+                fontSize: '0.98rem',
+                lineHeight: 1.2,
+                color: '#0F172A',
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -143,13 +175,13 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
             <Typography
               variant="caption"
               sx={{
-                color: '#94A3B8',
-                fontSize: '0.75rem',
-                fontWeight: 600,
+                color: '#6D28D9',
+                fontSize: '0.68rem',
+                fontWeight: 700,
                 display: 'block',
-                mt: 0.25,
+                mt: 0.3,
                 textTransform: 'uppercase',
-                letterSpacing: '0.05em',
+                letterSpacing: '0.07em',
               }}
             >
               {subLabel}
@@ -157,7 +189,9 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
           </Box>
         </Stack>
       </Box>
-      <List sx={{ width: '100%', bgcolor: 'transparent', overflow: 'visible', flex: 1, p: 2, pt: 1 }}>
+
+      {/* Scrollable Navigation Links */}
+      <List sx={{ width: '100%', bgcolor: 'transparent', overflowY: 'auto', flex: 1, p: 2, pt: 1.5, pb: 8 }}>
         {navItems.map((item) => {
           const isPayrollParent = item.hasChildren && location.pathname.startsWith('/app/payroll');
           const isActive = !item.hasChildren && (
@@ -165,7 +199,9 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
             (item.to !== '/app/attendance' && item.to !== '/app/payroll' && location.pathname.startsWith(item.to))
           );
           const IconComponent = item.icon;
-          const itemColor = (isActive || isPayrollParent) ? '#F8FAFC' : '#CBD5E1';
+          const activeGradient = 'linear-gradient(90deg, #4F46E5 0%, #8B5CF6 100%)';
+          const itemColor = (isActive || isPayrollParent) ? '#FFFFFF' : '#334155';
+          const iconColor = (isActive || isPayrollParent) ? '#FFFFFF' : '#475569';
 
           if (item.hasChildren) {
             return (
@@ -173,19 +209,25 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
                 <ListItemButton
                   onClick={() => setPayrollOpen(p => !p)}
                   sx={{
-                    borderRadius: 2, mb: 0.5,
-                    backgroundColor: isPayrollParent ? 'rgba(56,189,248,0.24) !important' : 'transparent !important',
-                    '&:hover': { backgroundColor: 'rgba(148,163,184,0.18) !important' },
+                    borderRadius: 2.5,
+                    mb: 0.6,
+                    py: 1,
+                    px: 1.75,
+                    background: isPayrollParent ? `${activeGradient} !important` : 'transparent !important',
+                    boxShadow: isPayrollParent ? '0 6px 16px rgba(99, 102, 241, 0.28)' : 'none',
+                    '&:hover': {
+                      background: isPayrollParent ? activeGradient : '#F1F5F9 !important',
+                    },
                   }}
                 >
-                  <ListItemIcon sx={{ color: `${itemColor} !important`, minWidth: 40 }}>
+                  <ListItemIcon sx={{ color: `${iconColor} !important`, minWidth: 38 }}>
                     <IconComponent fontSize="small" />
                   </ListItemIcon>
                   <ListItemText
                     primary={item.label}
-                    primaryTypographyProps={{ sx: { color: `${itemColor} !important`, fontSize: '14px !important', fontWeight: '600 !important' } }}
+                    primaryTypographyProps={{ sx: { color: `${itemColor} !important`, fontSize: '0.88rem !important', fontWeight: isPayrollParent ? '700 !important' : '600 !important' } }}
                   />
-                  {payrollOpen ? <ExpandLess sx={{ color: '#94A3B8', fontSize: 18 }} /> : <ExpandMore sx={{ color: '#94A3B8', fontSize: 18 }} />}
+                  {payrollOpen ? <ExpandLess sx={{ color: isPayrollParent ? '#FFFFFF' : '#64748B', fontSize: 18 }} /> : <ExpandMore sx={{ color: isPayrollParent ? '#FFFFFF' : '#64748B', fontSize: 18 }} />}
                 </ListItemButton>
                 <Collapse in={payrollOpen} timeout="auto">
                   <List disablePadding sx={{ pl: 2, mb: 0.5 }}>
@@ -194,7 +236,7 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
                         ? location.pathname === '/app/payroll'
                         : location.pathname.startsWith(child.to);
                       const ChildIcon = child.icon;
-                      const childColor = childActive ? '#F8FAFC' : '#94A3B8';
+                      const childColor = childActive ? '#4F46E5' : '#64748B';
                       return (
                         <ListItemButton
                           key={child.to + child.label}
@@ -202,17 +244,19 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
                           to={child.to}
                           onClick={onClose}
                           sx={{
-                            borderRadius: 2, mb: 0.3, py: 0.6,
-                            backgroundColor: childActive ? 'rgba(56,189,248,0.18) !important' : 'transparent !important',
-                            '&:hover': { backgroundColor: 'rgba(148,163,184,0.12) !important' },
+                            borderRadius: 2,
+                            mb: 0.35,
+                            py: 0.65,
+                            backgroundColor: childActive ? '#EEF2FF !important' : 'transparent !important',
+                            '&:hover': { backgroundColor: '#F8FAFC !important' },
                           }}
                         >
-                          <ListItemIcon sx={{ color: `${childColor} !important`, minWidth: 36 }}>
+                          <ListItemIcon sx={{ color: `${childColor} !important`, minWidth: 34 }}>
                             <ChildIcon sx={{ fontSize: 16 }} />
                           </ListItemIcon>
                           <ListItemText
                             primary={child.label}
-                            primaryTypographyProps={{ sx: { color: `${childColor} !important`, fontSize: '13px !important', fontWeight: '500 !important' } }}
+                            primaryTypographyProps={{ sx: { color: `${childColor} !important`, fontSize: '0.82rem !important', fontWeight: childActive ? '700 !important' : '500 !important' } }}
                           />
                         </ListItemButton>
                       );
@@ -230,26 +274,74 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
               to={item.to}
               onClick={onClose}
               sx={{
-                borderRadius: 2,
-                mb: 0.5,
-                backgroundColor: isActive ? 'rgba(56,189,248,0.24) !important' : 'transparent !important',
-                '&:hover': { backgroundColor: 'rgba(148,163,184,0.18) !important' },
-                '&:active': { backgroundColor: 'transparent !important' },
-                '& .MuiListItemIcon-root': { color: `${itemColor} !important`, minWidth: 40 },
-                '& .MuiListItemText-primary': { color: `${itemColor} !important`, fontSize: '14px !important', fontWeight: '600 !important' },
+                borderRadius: 2.5,
+                mb: 0.6,
+                py: 1,
+                px: 1.75,
+                background: isActive ? `${activeGradient} !important` : 'transparent !important',
+                boxShadow: isActive ? '0 6px 16px rgba(99, 102, 241, 0.28)' : 'none',
+                '&:hover': {
+                  background: isActive ? activeGradient : '#F1F5F9 !important',
+                },
+                '& .MuiListItemIcon-root': { color: `${iconColor} !important`, minWidth: 38 },
+                '& .MuiListItemText-primary': { color: `${itemColor} !important`, fontSize: '0.88rem !important', fontWeight: isActive ? '700 !important' : '600 !important' },
               }}
             >
-              <ListItemIcon sx={{ color: `${itemColor} !important`, minWidth: 40 }}>
+              <ListItemIcon sx={{ color: `${iconColor} !important`, minWidth: 38 }}>
                 <IconComponent fontSize="small" />
               </ListItemIcon>
               <ListItemText
                 primary={item.label}
-                primaryTypographyProps={{ sx: { color: `${itemColor} !important`, fontSize: '14px !important', fontWeight: '600 !important' } }}
+                primaryTypographyProps={{ sx: { color: `${itemColor} !important`, fontSize: '0.88rem !important', fontWeight: isActive ? '700 !important' : '600 !important' } }}
               />
             </ListItemButton>
           );
         })}
       </List>
+
+      {/* Bottom Decorative Purple Wave Footer */}
+      <Box
+        sx={{
+          position: 'relative',
+          height: 76,
+          flexShrink: 0,
+          mt: 'auto',
+          overflow: 'hidden',
+          pointerEvents: 'none',
+        }}
+      >
+        <Box
+          component="svg"
+          viewBox="0 0 280 80"
+          preserveAspectRatio="none"
+          sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
+        >
+          <defs>
+            <linearGradient id="sidebarWaveGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#6D28D9" />
+              <stop offset="60%" stopColor="#4F46E5" />
+              <stop offset="100%" stopColor="#3B82F6" />
+            </linearGradient>
+          </defs>
+          <path d="M0,36 C65,12 135,54 280,10 L280,80 L0,80 Z" fill="url(#sidebarWaveGrad)" />
+          <path d="M0,52 C95,28 180,68 280,30 L280,80 L0,80 Z" fill="rgba(255,255,255,0.12)" />
+        </Box>
+        <Typography
+          variant="caption"
+          sx={{
+            position: 'relative',
+            zIndex: 1,
+            color: '#FFFFFF',
+            fontWeight: 700,
+            letterSpacing: '0.03em',
+            display: 'block',
+            pt: 4.75,
+            pl: 2.5,
+          }}
+        >
+          Grow Together
+        </Typography>
+      </Box>
     </Box>
   );
 

@@ -9,6 +9,7 @@
  */
 
 import { query } from '../db.js';
+import { loadCompanyWeekoffConfig, evaluateDateWeekoff } from '../utils/weekoffHelper.js';
 
 export const STANDARD_LEAVE_TYPES = [
   { name: 'Casual Leave', code: 'CL', days_per_year: 12, is_paid: true, carry_forward: false, accrual_frequency: 'yearly', sandwich_policy_enabled: false },
@@ -157,7 +158,7 @@ export function calculateLeaveCharge({
  * Resolve full leave charge using company holidays, shift weekly working days, and existing approved leaves.
  */
 export async function resolveCompanyLeaveCharge({ companyId, employeeId, leaveType, startDate, endDate }) {
-  const [holidaysRes, shiftRes, settingsRes, adjLeavesRes] = await Promise.all([
+  const [holidaysRes, shiftRes, settingsRes, adjLeavesRes, weekoffCfg] = await Promise.all([
     query(
       `SELECT holiday_date FROM holidays
        WHERE company_id = $1::int
@@ -184,15 +185,32 @@ export async function resolveCompanyLeaveCharge({ companyId, employeeId, leaveTy
          AND end_date >= ($2::date - 7) AND start_date <= ($3::date + 7)`,
       [employeeId, startDate, endDate],
     ),
+    loadCompanyWeekoffConfig(companyId),
   ]);
 
   let workingDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-  if (shiftRes.rows[0]?.working_days) {
+  if (weekoffCfg?.rule?.hasExplicitRule) {
+    const offSet = new Set((weekoffCfg.rule.weekly_off_days || []).map((d) => String(d).toLowerCase()));
+    if (weekoffCfg.rule.saturday_policy === 'all_off') offSet.add('saturday');
+    workingDays = DAY_NAMES.filter((d) => !offSet.has(d.toLowerCase()));
+  } else if (shiftRes.rows[0]?.working_days) {
     const raw = shiftRes.rows[0].working_days;
     workingDays = Array.isArray(raw) ? raw : JSON.parse(raw || '[]');
   }
 
-  const holidayDates = holidaysRes.rows.map((r) => toDateKey(r.holiday_date));
+  const holidayDateSet = new Set(holidaysRes.rows.map((r) => toDateKey(r.holiday_date)));
+  // Also factor company-declared week-offs / 2nd & 4th Saturdays across [start - 7, end + 7]
+  const scanStart = parseDateUtc(startDate);
+  scanStart.setUTCDate(scanStart.getUTCDate() - 7);
+  const scanEnd = parseDateUtc(endDate);
+  scanEnd.setUTCDate(scanEnd.getUTCDate() + 7);
+  for (let d = new Date(scanStart); d <= scanEnd; d.setUTCDate(d.getUTCDate() + 1)) {
+    const k = toDateKey(d);
+    const wo = evaluateDateWeekoff({ dateStr: k, rule: weekoffCfg.rule, overridesMap: weekoffCfg.overridesMap });
+    if (wo.isWeeklyOff) holidayDateSet.add(k);
+    if (wo.isDeclaredWorking) holidayDateSet.delete(k);
+  }
+  const holidayDates = Array.from(holidayDateSet);
   const adjacentDates = [];
   for (const lr of adjLeavesRes.rows) {
     const s = parseDateUtc(toDateKey(lr.start_date));

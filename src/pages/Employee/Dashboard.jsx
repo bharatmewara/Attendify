@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useOutletContext } from 'react-router-dom';
 import {
   Alert,
   Box,
@@ -28,8 +28,23 @@ import {
   TextField,
   MenuItem
 } from '@mui/material';
-import { ArrowForward, Bolt, EventAvailable, TrendingUp, AccessTime, Schedule, WarningAmber, Work } from '@mui/icons-material';
-import { apiRequest } from '../../lib/api';
+import {
+  ArrowForward,
+  Bolt,
+  EventAvailable,
+  TrendingUp,
+  AccessTime,
+  Schedule,
+  WarningAmber,
+  Work,
+  CalendarMonth,
+  Check,
+  Close,
+  BarChart,
+  Login,
+  Logout,
+} from '@mui/icons-material';
+import { apiRequest, API_BASE_URL } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { formatDuration } from '../../utils/durationFormatter';
 import { formatDateKey, formatDisplayTime } from '../../utils/dateUtils';
@@ -50,8 +65,12 @@ const summaryCardSx = {
 
 export default function EmployeeDashboard() {
   const navigate = useNavigate();
+  const outletCtx = useOutletContext() || {};
+  const companyProfile = outletCtx.companyProfile || null;
   const { user } = useAuth();
   const [todayAttendance, setTodayAttendance] = useState(null);
+  const [monthSummary, setMonthSummary] = useState(null);
+  const [monthlyTrend, setMonthlyTrend] = useState([]);
   const [recentAttendance, setRecentAttendance] = useState([]);
   const [leaveBalance, setLeaveBalance] = useState([]);
   const [upcomingHolidays, setUpcomingHolidays] = useState([]);
@@ -126,17 +145,52 @@ export default function EmployeeDashboard() {
     }
     const loadData = async () => {
       try {
-        const [attendanceData, balanceData, attendanceRecords] = await Promise.all([
+        const now = new Date();
+        const curMonth = now.getMonth() + 1;
+        const curYear = now.getFullYear();
+        const trendStart = new Date(curYear, now.getMonth() - 4, 1);
+        const fmtDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+        const [attendanceData, balanceData, summaryData, attendanceRecords] = await Promise.all([
           fetchTodayAttendance(),
           apiRequest('/leave/balance'),
-          apiRequest('/attendance/records').catch(() => []),
+          apiRequest(`/attendance/summary?month=${curMonth}&year=${curYear}`).catch(() => null),
+          apiRequest(`/attendance/records?start_date=${fmtDate(trendStart)}&end_date=${fmtDate(now)}`).catch(() => []),
         ]);
         setTodayAttendance(attendanceData);
         setLeaveBalance(balanceData);
-        setRecentAttendance(Array.isArray(attendanceRecords) ? attendanceRecords.slice(0, 7) : []);
-        const year = new Date().getFullYear();
+        setMonthSummary(summaryData);
+
+        const allRecs = Array.isArray(attendanceRecords) ? attendanceRecords : [];
+        setRecentAttendance(allRecs.slice(0, 7));
+
+        // Build 5-month attendance trend directly from persisted attendance records
+        const months = [];
+        for (let offset = 4; offset >= 0; offset--) {
+          const dt = new Date(curYear, now.getMonth() - offset, 1);
+          const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+          months.push({
+            key,
+            label: dt.toLocaleDateString('en-US', { month: 'short' }),
+            presentCount: 0,
+          });
+        }
+        const monthMap = Object.fromEntries(months.map((m) => [m.key, m]));
+        for (const rec of allRecs) {
+          const key = String(rec.work_date || '').slice(0, 7);
+          const bucket = monthMap[key];
+          if (!bucket) continue;
+          const st = String(rec.status || '').toLowerCase();
+          if (st === 'present' || st === 'on_duty') {
+            bucket.presentCount += 1;
+          } else if (st === 'half_day') {
+            bucket.presentCount += 0.5;
+          }
+        }
+        setMonthlyTrend(months.map((m) => ({ label: m.label, value: Math.round(m.presentCount * 10) / 10 })));
+
+        const year = curYear;
         const holidays = await apiRequest(`/holidays?year=${year}`);
-        const now = new Date();
         const upcoming = (holidays || [])
           .filter((h) => {
             const d = new Date(h.holiday_date);
@@ -323,6 +377,35 @@ export default function EmployeeDashboard() {
 
   const totalRemaining = leaveBalance.reduce((sum, b) => sum + Number(b.remaining_days || 0), 0);
 
+  // Compute SVG points for Monthly Attendance Trend chart (always call Hooks before any early return)
+  const trendChart = useMemo(() => {
+    const pts = monthlyTrend.length > 0
+      ? monthlyTrend
+      : [{ label: new Date().toLocaleDateString('en-US', { month: 'short' }), value: 0 }];
+    const maxRaw = Math.max(25, ...pts.map((p) => p.value));
+    const yMax = Math.ceil(maxRaw / 5) * 5;
+    const width = 520;
+    const height = 190;
+    const padL = 38;
+    const padR = 24;
+    const padT = 26;
+    const padB = 28;
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
+    const coords = pts.map((p, idx) => {
+      const x = pts.length === 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW;
+      const y = padT + plotH - (Math.min(yMax, Math.max(0, p.value)) / yMax) * plotH;
+      return { ...p, x, y };
+    });
+    const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`).join(' ');
+    const areaPath = coords.length > 0
+      ? `${linePath} L ${coords[coords.length - 1].x} ${padT + plotH} L ${coords[0].x} ${padT + plotH} Z`
+      : '';
+    const yTicks = [0, 5, 10, 15, 20, 25].filter((v) => v <= yMax);
+    if (yMax > 25) yTicks.push(yMax);
+    return { width, height, padL, padR, padT, padB, plotH, yMax, coords, linePath, areaPath, yTicks };
+  }, [monthlyTrend]);
+
   if (user?.role !== 'employee') {
     return (
       <Box sx={{ p: 4, maxWidth: 1200, mx: 'auto' }}>
@@ -332,8 +415,37 @@ export default function EmployeeDashboard() {
     )
   }
 
+  const employeeFullName =
+    user?.full_name ||
+    [user?.first_name, user?.last_name].filter(Boolean).join(' ') ||
+    user?.email ||
+    'Employee';
+  const companyName = companyProfile?.company_name || user?.company_name || 'Your Workspace';
+  const companyLogoUrl = companyProfile?.logo
+    ? companyProfile.logo.startsWith('http')
+      ? companyProfile.logo
+      : `${API_BASE_URL.replace(/\/api$/, '')}${companyProfile.logo}`
+    : '';
+  const todayLabel = new Date().toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const kpiPresent = (monthSummary?.present_count || 0) + (monthSummary?.on_duty_count || 0);
+  const kpiLeave = monthSummary?.leave_count || 0;
+  const kpiAbsent = monthSummary?.absent_count || 0;
+  const kpiWorkingDays =
+    monthSummary?.working_days ||
+    kpiPresent + kpiLeave + kpiAbsent + (monthSummary?.half_day_count || 0);
+
+  const isCheckedIn = Boolean(todayAttendance?.punch_in_time);
+  const isCheckedOut = Boolean(todayAttendance?.punch_out_time);
+  const isEarlyReleaseDay = Boolean(todayAttendance?.is_early_release_day || todayAttendance?.is_early_release);
+  const todayWeekoff = todayAttendance?.weekoff_info || null;
+
   return (
-    <Box sx={{ p: 4, maxWidth: 1200, mx: 'auto' }}>
+    <Box sx={{ p: { xs: 2, md: 3.5 }, maxWidth: 1260, mx: 'auto' }}>
       <Snackbar 
         open={Boolean(message.text)} 
         autoHideDuration={6000} 
@@ -346,70 +458,481 @@ export default function EmployeeDashboard() {
         </Alert>
       </Snackbar>
 
-      {/* Hero Punch Section */}
-      <Card sx={{ ...shellCardSx, mb: 4, p: 4, textAlign: 'center', bgcolor: 'gradient1.main' || '#f0f9ff' }}>
-        <Typography variant="h3" sx={{ mb: 1, fontWeight: 700, color: 'primary.main' }}>
-          Good day!
-        </Typography>
-        <Typography sx={{ mb: 4, color: 'text.secondary' }}>
-          Today's Status: {todayAttendance?.status || 'No record'}
-        </Typography>
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={3} justifyContent="center" sx={{ mb: 3 }}>
-          <Paper sx={{ p: 3, minWidth: 200, borderRadius: 3, bgcolor: todayAttendance?.punch_in_time ? 'grey.100' : 'success.50' }}>
-            <Typography variant="h6" sx={{ mb: 1 }}>Punch In</Typography>
-            <Typography sx={{ mb: 2, fontWeight: 700 }}>{todayAttendance?.punch_in_time ? formatDisplayTime(todayAttendance.punch_in_time) : 'Pending'}</Typography>
-            <Button fullWidth variant="contained" color="success" disabled={todayAttendance?.is_punch_allowed === false || Boolean(todayAttendance?.punch_in_time)} onClick={handlePunchIn}>
-              Punch In Now
-            </Button>
-          </Paper>
-          <Paper sx={{ p: 3, minWidth: 200, borderRadius: 3, bgcolor: todayAttendance?.punch_out_time ? 'grey.100' : 'error.50' }}>
-            <Typography variant="h6" sx={{ mb: 1 }}>Punch Out</Typography>
-            <Typography sx={{ mb: 2, fontWeight: 700 }}>{todayAttendance?.punch_out_time ? formatDisplayTime(todayAttendance.punch_out_time) : 'Pending'}</Typography>
-            <Button
-              fullWidth
-              variant="contained"
-              color="error"
-              disabled={punchOutSubmitting || todayAttendance?.is_punch_allowed === false || !todayAttendance?.punch_in_time || Boolean(todayAttendance?.punch_out_time)}
-              onClick={handlePunchOut}
-            >
-              Punch Out Now
-            </Button>
-            {todayAttendance?.early_punch_out_reason && (
-              <Typography variant="caption" color="warning.dark" sx={{ display: 'block', mt: 1, fontWeight: 600 }}>
-                Early reason: {todayAttendance.early_punch_out_reason}
+      {/* Welcome Banner Card */}
+      <Card
+        sx={{
+          mb: 3,
+          borderRadius: 4,
+          border: '1px solid #E9E5FF',
+          background: 'linear-gradient(115deg, #FFFFFF 0%, #F7F5FF 55%, #EDE9FE 100%)',
+          boxShadow: '0 8px 24px rgba(79, 70, 229, 0.06)',
+          position: 'relative',
+          overflow: 'hidden',
+        }}
+      >
+        {/* Subtle decorative curve accent */}
+        <Box
+          sx={{
+            position: 'absolute',
+            right: -60,
+            top: -50,
+            width: 300,
+            height: 220,
+            borderRadius: '50%',
+            background: 'radial-gradient(circle, rgba(139, 92, 246, 0.14) 0%, rgba(139, 92, 246, 0) 70%)',
+            pointerEvents: 'none',
+          }}
+        />
+        <CardContent sx={{ px: { xs: 2.5, md: 4 }, py: { xs: 2.5, md: 3 }, position: 'relative', zIndex: 1 }}>
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={2}
+            justifyContent="space-between"
+            alignItems={{ xs: 'flex-start', sm: 'center' }}
+          >
+            <Box>
+              <Typography
+                variant="h4"
+                sx={{
+                  fontWeight: 800,
+                  fontSize: { xs: '1.5rem', md: '1.85rem' },
+                  color: '#0F172A',
+                  letterSpacing: '-0.02em',
+                }}
+              >
+                Welcome,{' '}
+                <Box component="span" sx={{ color: '#6D28D9' }}>
+                  {employeeFullName}!
+                </Box>
               </Typography>
-            )}
-          </Paper>
-          <Paper sx={{ p: 3, minWidth: 200, borderRadius: 3, bgcolor: 'info.50' }}>
-            <Typography variant="h6" sx={{ mb: 1 }}>Hours Today</Typography>
-            <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary' }}>
-              Expected: <strong>{formatDuration(todayAttendance?.expected_hours || 9)}</strong>
-            </Typography>
-            <Typography variant="body2" sx={{ mb: 2, color: 'text.secondary' }}>
-              Logged: <strong>{formatDuration(todayAttendance?.total_hours, { punchIn: todayAttendance?.punch_in_time, punchOut: todayAttendance?.punch_out_time })}</strong>
-            </Typography>
-            <Box sx={{ height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Chip label={todayAttendance?.total_hours ? 'Completed' : 'In Progress'} color={todayAttendance?.total_hours ? 'success' : 'primary'} size="small" />
+              <Typography variant="body1" sx={{ color: '#475569', mt: 0.5, fontWeight: 500 }}>
+                Track your attendance easily with{' '}
+                <Box component="span" sx={{ fontWeight: 700, color: '#1E293B' }}>
+                  {companyName}
+                </Box>
+              </Typography>
             </Box>
-          </Paper>
-        </Stack>
-        {todayAttendance?.is_punch_allowed === false && (
-          <Alert severity="warning" sx={{ mt: 1.5, textAlign: 'left', borderRadius: 2 }}>
-            <strong>Punch Disabled:</strong> You can only punch in and out when connected to the office Wi-Fi network.
-          </Alert>
-        )}
-        {upcomingHolidays.length > 0 ? (
-          <Alert severity="info" sx={{ mt: 1.5, textAlign: 'left' }}>
-            <strong>Upcoming Holidays:</strong>{' '}
-            {upcomingHolidays.map((h, idx) => (
-              <span key={h.id}>
-                {idx > 0 ? ', ' : ''}
-                {h.name} ({new Date(h.holiday_date).toLocaleDateString()})
-              </span>
-            ))}
-          </Alert>
-        ) : null}
+
+            <Stack direction="row" spacing={1.5} alignItems="center" sx={{ flexShrink: 0 }}>
+              {companyLogoUrl ? (
+                <Box
+                  component="img"
+                  src={companyLogoUrl}
+                  alt={companyName}
+                  sx={{ height: 48, maxWidth: 150, objectFit: 'contain' }}
+                />
+              ) : null}
+              <Box sx={{ textAlign: { xs: 'left', sm: 'right' } }}>
+                <Typography variant="subtitle1" fontWeight={800} sx={{ color: '#0F172A', lineHeight: 1.15 }}>
+                  {companyName}
+                </Typography>
+                {companyProfile?.tagline ? (
+                  <Typography variant="caption" sx={{ color: '#6D28D9', fontWeight: 600 }}>
+                    {companyProfile.tagline}
+                  </Typography>
+                ) : null}
+              </Box>
+            </Stack>
+          </Stack>
+        </CardContent>
       </Card>
+
+      {/* 4 KPI Summary Stat Cards */}
+      <Grid container spacing={2.5} sx={{ mb: 3 }}>
+        {[
+          {
+            label: 'Total Working Days',
+            value: kpiWorkingDays,
+            bg: 'linear-gradient(135deg, #F5F3FF 0%, #FFFFFF 100%)',
+            border: '#E9E5FF',
+            circleBg: '#4F46E5',
+            icon: <CalendarMonth sx={{ color: '#FFFFFF', fontSize: 24 }} />,
+          },
+          {
+            label: 'Present',
+            value: kpiPresent,
+            bg: 'linear-gradient(135deg, #ECFDF5 0%, #FFFFFF 100%)',
+            border: '#D1FAE5',
+            circleBg: '#16A34A',
+            icon: <Check sx={{ color: '#FFFFFF', fontSize: 24 }} />,
+          },
+          {
+            label: 'Leave',
+            value: kpiLeave,
+            bg: 'linear-gradient(135deg, #FFF7ED 0%, #FFFFFF 100%)',
+            border: '#FFEDD5',
+            circleBg: '#EA580C',
+            icon: <AccessTime sx={{ color: '#FFFFFF', fontSize: 24 }} />,
+          },
+          {
+            label: 'Absent',
+            value: kpiAbsent,
+            bg: 'linear-gradient(135deg, #FEF2F2 0%, #FFFFFF 100%)',
+            border: '#FEE2E2',
+            circleBg: '#DC2626',
+            icon: <Close sx={{ color: '#FFFFFF', fontSize: 24 }} />,
+          },
+        ].map((kpi) => (
+          <Grid size={{ xs: 12, sm: 6, md: 3 }} key={kpi.label}>
+            <Paper
+              elevation={0}
+              sx={{
+                p: 2.5,
+                borderRadius: 3.5,
+                background: kpi.bg,
+                border: `1px solid ${kpi.border}`,
+                boxShadow: '0 4px 16px rgba(15, 23, 42, 0.04)',
+                height: '100%',
+              }}
+            >
+              <Stack direction="row" spacing={2} alignItems="center">
+                <Box
+                  sx={{
+                    width: 50,
+                    height: 50,
+                    borderRadius: '50%',
+                    bgcolor: kpi.circleBg,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                    boxShadow: '0 4px 12px rgba(15, 23, 42, 0.12)',
+                  }}
+                >
+                  {kpi.icon}
+                </Box>
+                <Box>
+                  <Typography variant="body2" sx={{ color: '#475569', fontWeight: 600 }}>
+                    {kpi.label}
+                  </Typography>
+                  <Typography variant="h4" sx={{ fontWeight: 800, color: '#0F172A', lineHeight: 1.15, mt: 0.25 }}>
+                    {kpi.value}
+                  </Typography>
+                </Box>
+              </Stack>
+            </Paper>
+          </Grid>
+        ))}
+      </Grid>
+
+      {/* Mid Row: Today's Attendance & Monthly Attendance Trend */}
+      <Grid container spacing={2.5} sx={{ mb: 3 }}>
+        {/* Left: Today's Attendance Card */}
+        <Grid size={{ xs: 12, md: 5 }}>
+          <Card
+            sx={{
+              borderRadius: 4,
+              border: '1px solid #EEF2F7',
+              boxShadow: '0 6px 24px rgba(15, 23, 42, 0.05)',
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <CardContent sx={{ p: 3, flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <CalendarMonth sx={{ color: '#5B21B6', fontSize: 22 }} />
+                  <Typography variant="h6" fontWeight={800} sx={{ color: '#0F172A' }}>
+                    Today's Attendance
+                  </Typography>
+                </Stack>
+                <Chip
+                  label={todayLabel}
+                  size="small"
+                  sx={{
+                    bgcolor: '#EDE9FE',
+                    color: '#5B21B6',
+                    fontWeight: 700,
+                    fontSize: '0.78rem',
+                    borderRadius: 999,
+                  }}
+                />
+              </Stack>
+
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2.5} alignItems="center" justifyContent="center" sx={{ my: 2 }}>
+                <Box
+                  sx={{
+                    width: 68,
+                    height: 68,
+                    borderRadius: '50%',
+                    bgcolor: isCheckedIn ? '#16A34A' : todayWeekoff?.isWeeklyOff ? '#64748B' : '#E2E8F0',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                    boxShadow: isCheckedIn ? '0 8px 20px rgba(22, 163, 74, 0.25)' : 'none',
+                  }}
+                >
+                  {isCheckedIn ? (
+                    <Check sx={{ color: '#FFFFFF', fontSize: 36 }} />
+                  ) : (
+                    <AccessTime sx={{ color: todayWeekoff?.isWeeklyOff ? '#FFFFFF' : '#64748B', fontSize: 32 }} />
+                  )}
+                </Box>
+
+                <Box sx={{ textAlign: { xs: 'center', sm: 'left' } }}>
+                  <Typography
+                    variant="h5"
+                    fontWeight={800}
+                    sx={{ color: isCheckedIn ? '#16A34A' : '#334155', lineHeight: 1.2 }}
+                  >
+                    {isEarlyReleaseDay && isCheckedIn
+                      ? 'Early Release (Full Day)'
+                      : isCheckedOut
+                        ? 'Shift Completed'
+                        : isCheckedIn
+                          ? 'You are Present'
+                          : todayWeekoff?.isWeeklyOff
+                            ? (todayWeekoff.label || 'Weekly Off')
+                            : 'Not Checked In'}
+                  </Typography>
+                  <Typography variant="body2" sx={{ color: '#64748B', fontWeight: 600, mt: 0.75 }}>
+                    Check-in Time
+                  </Typography>
+                  <Typography variant="h6" fontWeight={800} sx={{ color: '#0F172A' }}>
+                    {todayAttendance?.punch_in_time ? formatDisplayTime(todayAttendance.punch_in_time) : (todayWeekoff?.isWeeklyOff ? 'Weekly Off' : 'Pending')}
+                  </Typography>
+                  {isCheckedOut && (
+                    <Typography variant="caption" sx={{ color: '#475569', fontWeight: 600, display: 'block', mt: 0.25 }}>
+                      Check-out: {formatDisplayTime(todayAttendance.punch_out_time)} • Logged:{' '}
+                      {formatDuration(todayAttendance?.total_hours, {
+                        punchIn: todayAttendance?.punch_in_time,
+                        punchOut: todayAttendance?.punch_out_time,
+                      })}
+                    </Typography>
+                  )}
+                </Box>
+              </Stack>
+
+              {isEarlyReleaseDay && (
+                <Alert
+                  severity="success"
+                  sx={{ mb: 1.5, borderRadius: 2, textAlign: 'left', py: 0.5 }}
+                >
+                  <strong>Early Release Declared:</strong>{' '}
+                  {todayAttendance?.early_release_reason || 'Approved by admin'} — Punch-out is{' '}
+                  <strong>not required</strong> and full-day attendance will be credited.
+                </Alert>
+              )}
+
+              <Box sx={{ mt: 2 }}>
+                {!isCheckedIn ? (
+                  <Button
+                    fullWidth
+                    variant="contained"
+                    startIcon={<Login />}
+                    disabled={todayAttendance?.is_punch_allowed === false}
+                    onClick={handlePunchIn}
+                    sx={{
+                      borderRadius: 999,
+                      py: 1.2,
+                      fontWeight: 700,
+                      textTransform: 'none',
+                      fontSize: '0.95rem',
+                      background: 'linear-gradient(90deg, #4F46E5 0%, #7C3AED 100%)',
+                      boxShadow: '0 6px 16px rgba(79, 70, 229, 0.25)',
+                    }}
+                  >
+                    Check In
+                  </Button>
+                ) : !isCheckedOut ? (
+                  <Stack spacing={1}>
+                    {isEarlyReleaseDay && (
+                      <Chip
+                        icon={<Check sx={{ fontSize: 16 }} />}
+                        label="No Punch-Out Required • Full Day Present"
+                        color="success"
+                        sx={{ fontWeight: 700 }}
+                      />
+                    )}
+                    <Button
+                      fullWidth
+                      variant="outlined"
+                      startIcon={<Logout />}
+                      disabled={punchOutSubmitting || todayAttendance?.is_punch_allowed === false}
+                      onClick={handlePunchOut}
+                      sx={{
+                        borderRadius: 999,
+                        py: 1.15,
+                        fontWeight: 700,
+                        textTransform: 'none',
+                        fontSize: '0.95rem',
+                        borderColor: '#5B21B6',
+                        color: '#5B21B6',
+                        borderWidth: 1.5,
+                        '&:hover': {
+                          borderWidth: 1.5,
+                          borderColor: '#4C1D95',
+                          bgcolor: '#F5F3FF',
+                        },
+                      }}
+                    >
+                      {punchOutSubmitting
+                        ? 'Checking Out...'
+                        : isEarlyReleaseDay
+                          ? 'Optional Check Out'
+                          : 'Check Out'}
+                    </Button>
+                  </Stack>
+                ) : (
+                  <Stack spacing={0.75} alignItems="center">
+                    <Chip
+                      icon={<Check sx={{ fontSize: 16 }} />}
+                      label={`Checked Out (${formatDuration(todayAttendance?.total_hours, {
+                        punchIn: todayAttendance?.punch_in_time,
+                        punchOut: todayAttendance?.punch_out_time,
+                      })})`}
+                      color="success"
+                      variant="outlined"
+                      sx={{ fontWeight: 700, px: 1 }}
+                    />
+                    {todayAttendance?.early_punch_out_reason && (
+                      <Typography variant="caption" color="warning.dark" sx={{ fontWeight: 600, textAlign: 'center' }}>
+                        Early reason: {todayAttendance.early_punch_out_reason}
+                      </Typography>
+                    )}
+                  </Stack>
+                )}
+
+                {todayAttendance?.is_punch_allowed === false && (
+                  <Alert severity="warning" sx={{ mt: 1.5, textAlign: 'left', borderRadius: 2 }}>
+                    <strong>Punch Disabled:</strong> Connect to the office Wi-Fi network to check in/out.
+                  </Alert>
+                )}
+              </Box>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        {/* Right: Monthly Attendance Trend Chart */}
+        <Grid size={{ xs: 12, md: 7 }}>
+          <Card
+            sx={{
+              borderRadius: 4,
+              border: '1px solid #EEF2F7',
+              boxShadow: '0 6px 24px rgba(15, 23, 42, 0.05)',
+              height: '100%',
+            }}
+          >
+            <CardContent sx={{ p: 3 }}>
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+                <BarChart sx={{ color: '#312E81', fontSize: 22 }} />
+                <Typography variant="h6" fontWeight={800} sx={{ color: '#0F172A' }}>
+                  Monthly Attendance Trend
+                </Typography>
+              </Stack>
+
+              <Box sx={{ width: '100%', overflowX: 'auto' }}>
+                <Box
+                  component="svg"
+                  viewBox={`0 0 ${trendChart.width} ${trendChart.height}`}
+                  sx={{ width: '100%', minWidth: 320, height: 215, display: 'block' }}
+                >
+                  <defs>
+                    <linearGradient id="attTrendFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#6366F1" stopOpacity="0.32" />
+                      <stop offset="100%" stopColor="#6366F1" stopOpacity="0.03" />
+                    </linearGradient>
+                  </defs>
+
+                  {/* Horizontal grid lines + Y-axis labels */}
+                  {trendChart.yTicks.map((tick) => {
+                    const y =
+                      trendChart.padT +
+                      trendChart.plotH -
+                      (tick / trendChart.yMax) * trendChart.plotH;
+                    return (
+                      <g key={tick}>
+                        <line
+                          x1={trendChart.padL}
+                          y1={y}
+                          x2={trendChart.width - trendChart.padR}
+                          y2={y}
+                          stroke="#E2E8F0"
+                          strokeDasharray={tick === 0 ? '0' : '3 3'}
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={trendChart.padL - 8}
+                          y={y + 4}
+                          textAnchor="end"
+                          fontSize="11"
+                          fontWeight="600"
+                          fill="#64748B"
+                        >
+                          {tick}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Gradient area fill & trend line */}
+                  {trendChart.areaPath && (
+                    <path d={trendChart.areaPath} fill="url(#attTrendFill)" />
+                  )}
+                  {trendChart.linePath && (
+                    <path
+                      d={trendChart.linePath}
+                      fill="none"
+                      stroke="#312E81"
+                      strokeWidth="2.5"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                  )}
+
+                  {/* Data points, value labels, and month labels */}
+                  {trendChart.coords.map((pt) => (
+                    <g key={pt.label}>
+                      <circle
+                        cx={pt.x}
+                        cy={pt.y}
+                        r="5"
+                        fill="#FFFFFF"
+                        stroke="#312E81"
+                        strokeWidth="2.5"
+                      />
+                      <text
+                        x={pt.x}
+                        y={pt.y - 10}
+                        textAnchor="middle"
+                        fontSize="11.5"
+                        fontWeight="700"
+                        fill="#0F172A"
+                      >
+                        {pt.value}
+                      </text>
+                      <text
+                        x={pt.x}
+                        y={trendChart.height - 6}
+                        textAnchor="middle"
+                        fontSize="11.5"
+                        fontWeight="600"
+                        fill="#334155"
+                      >
+                        {pt.label}
+                      </text>
+                    </g>
+                  ))}
+                </Box>
+              </Box>
+            </CardContent>
+          </Card>
+        </Grid>
+      </Grid>
+
+      {upcomingHolidays.length > 0 && (
+        <Alert severity="info" sx={{ mb: 3, borderRadius: 3 }}>
+          <strong>Upcoming Holidays:</strong>{' '}
+          {upcomingHolidays.map((h, idx) => (
+            <span key={h.id}>
+              {idx > 0 ? ', ' : ''}
+              {h.name} ({new Date(h.holiday_date).toLocaleDateString()})
+            </span>
+          ))}
+        </Alert>
+      )}
 
       {/* Performance Analytics */}
       <Card sx={{ ...shellCardSx, mb: 4 }}>
@@ -903,15 +1426,40 @@ export default function EmployeeDashboard() {
                   </TableHead>
                   <TableBody>
                     {recentAttendance.map((rec) => {
-                      const isHalfDay = rec.hl_applied || rec.status === 'half_day';
+                      const isEarlyRelease = Boolean(rec.is_early_release);
+                      const isHalfDay = !isEarlyRelease && (rec.hl_applied || rec.status === 'half_day');
                       const durationStr = formatDuration(rec.total_hours, { punchIn: rec.punch_in_time, punchOut: rec.punch_out_time });
                       return (
-                        <TableRow key={rec.id} sx={{ bgcolor: isHalfDay ? 'rgba(234, 88, 12, 0.04)' : rec.status === 'on_duty' ? 'rgba(37, 99, 235, 0.04)' : 'inherit' }}>
+                        <TableRow
+                          key={rec.id}
+                          sx={{
+                            bgcolor: isEarlyRelease
+                              ? 'rgba(22, 163, 74, 0.04)'
+                              : isHalfDay
+                                ? 'rgba(234, 88, 12, 0.04)'
+                                : rec.status === 'on_duty'
+                                  ? 'rgba(37, 99, 235, 0.04)'
+                                  : 'inherit',
+                          }}
+                        >
                           <TableCell sx={{ fontWeight: 600 }}>
                             {formatDateKey(rec.work_date, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
                           </TableCell>
                           <TableCell>
-                            {rec.status === 'on_duty' ? (
+                            {isEarlyRelease ? (
+                              <Chip
+                                icon={<Check sx={{ fontSize: 14, color: '#ffffff !important' }} />}
+                                label="Early Release (Full Day)"
+                                size="small"
+                                sx={{
+                                  bgcolor: '#15803d',
+                                  color: '#ffffff',
+                                  fontWeight: 800,
+                                  fontSize: '0.72rem',
+                                  height: 24,
+                                }}
+                              />
+                            ) : rec.status === 'on_duty' ? (
                               <Chip
                                 icon={<Work sx={{ fontSize: 14, color: '#ffffff !important' }} />}
                                 label="On Duty"
@@ -960,7 +1508,12 @@ export default function EmployeeDashboard() {
                             {durationStr}
                           </TableCell>
                           <TableCell>
-                            {isHalfDay ? (
+                            {isEarlyRelease ? (
+                              <Typography variant="caption" color="success.dark" fontWeight={700}>
+                                Early Release Approved • Full Day Present{!rec.punch_out_time ? ' (Punch-out not required)' : ''}
+                                {rec.early_release_reason ? ` — ${rec.early_release_reason}` : ''}
+                              </Typography>
+                            ) : isHalfDay ? (
                               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                                 <WarningAmber sx={{ fontSize: 16, color: '#ea580c' }} />
                                 <Typography variant="caption" sx={{ color: '#ea580c', fontWeight: 700 }}>

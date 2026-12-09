@@ -5,13 +5,16 @@ import {
   Button,
   Card,
   CardContent,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Grid,
   IconButton,
+  MenuItem,
   Table,
   TableBody,
   TableCell,
@@ -27,10 +30,11 @@ import {
   Snackbar,
   Stack,
 } from '@mui/material';
-import { Add, Delete, Edit, CalendarMonth, PlaylistAdd } from '@mui/icons-material';
+import { Add, Delete, Edit, CalendarMonth, PlaylistAdd, EventRepeat } from '@mui/icons-material';
 import { apiRequest } from '../../lib/api';
 
 const defaultForm = { name: '', holiday_date: '', description: '' };
+const WEEKDAY_LIST = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 const shellCardSx = {
   borderRadius: 3,
@@ -51,18 +55,120 @@ export default function HolidayManagement() {
   ]);
   const [message, setMessage] = useState({ type: '', text: '' });
   const [deleteConfirm, setDeleteConfirm] = useState(null);
+  const [weekoffRule, setWeekoffRule] = useState({
+    weekly_off_days: ['Sunday'],
+    saturday_policy: 'all_working',
+  });
+  const [weekoffOverrides, setWeekoffOverrides] = useState([]);
+  const [overrideForm, setOverrideForm] = useState({
+    override_date: '',
+    day_type: 'week_off',
+    title: '',
+  });
   const year = new Date().getFullYear();
 
   const loadHolidays = async () => {
     try {
-      const data = await apiRequest(`/holidays?year=${year}`);
+      const [data, woCfg] = await Promise.all([
+        apiRequest(`/holidays?year=${year}`),
+        apiRequest('/holidays/weekoff-config').catch(() => null),
+      ]);
       setHolidays(data || []);
+      if (woCfg?.rule) {
+        setWeekoffRule({
+          weekly_off_days: Array.isArray(woCfg.rule.weekly_off_days) ? woCfg.rule.weekly_off_days : ['Sunday'],
+          saturday_policy: woCfg.rule.saturday_policy || 'all_working',
+        });
+      }
+      setWeekoffOverrides(Array.isArray(woCfg?.overrides) ? woCfg.overrides : []);
     } catch (error) {
       setMessage({ type: 'error', text: error.message });
     }
   };
 
   useEffect(() => { loadHolidays(); }, []);
+
+  const handleToggleWeekoffDay = (day) => {
+    setWeekoffRule((prev) => {
+      const exists = prev.weekly_off_days.includes(day);
+      return {
+        ...prev,
+        weekly_off_days: exists
+          ? prev.weekly_off_days.filter((d) => d !== day)
+          : [...prev.weekly_off_days, day],
+      };
+    });
+  };
+
+  const handleSaveWeekoffRule = async () => {
+    try {
+      const res = await apiRequest('/holidays/weekoff-rules', {
+        method: 'PUT',
+        body: weekoffRule,
+      });
+      setMessage({ type: 'success', text: res.message || 'Weekly off schedule saved.' });
+      loadHolidays();
+    } catch (error) {
+      setMessage({ type: 'error', text: error.message });
+    }
+  };
+
+  const handleAddWeekoffOverride = async () => {
+    if (!overrideForm.override_date) {
+      setMessage({ type: 'error', text: 'Please select a date for the week-off/working override.' });
+      return;
+    }
+    try {
+      const res = await apiRequest('/holidays/weekoff-overrides', {
+        method: 'POST',
+        body: overrideForm,
+      });
+      setMessage({ type: 'success', text: res.message || 'Date override declared.' });
+      setOverrideForm({ override_date: '', day_type: 'week_off', title: '' });
+      loadHolidays();
+    } catch (error) {
+      setMessage({ type: 'error', text: error.message });
+    }
+  };
+
+  const handleDeclareCurrentMonthSundays = async () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const sundays = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dt = new Date(y, m, d);
+      if (dt.getDay() === 0) {
+        const key = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        sundays.push({
+          override_date: key,
+          day_type: 'week_off',
+          title: 'Sunday (Declared Week Off)',
+        });
+      }
+    }
+    try {
+      const res = await apiRequest('/holidays/weekoff-overrides', {
+        method: 'POST',
+        body: { overrides: sundays },
+      });
+      setMessage({ type: 'success', text: res.message || `${sundays.length} Sundays declared as Week Off.` });
+      loadHolidays();
+    } catch (error) {
+      setMessage({ type: 'error', text: error.message });
+    }
+  };
+
+  const handleDeleteOverride = async (id) => {
+    try {
+      await apiRequest(`/holidays/weekoff-overrides/${id}`, { method: 'DELETE' });
+      setMessage({ type: 'success', text: 'Override removed.' });
+      loadHolidays();
+    } catch (error) {
+      setMessage({ type: 'error', text: error.message });
+    }
+  };
 
   const openAdd = () => {
     setEditingId(null);
@@ -233,6 +339,151 @@ export default function HolidayManagement() {
           </CardContent>
         </Card>
       )}
+
+      {/* Sundays & Week-Off Management */}
+      <Card sx={{ ...shellCardSx, mb: 4 }}>
+        <CardContent sx={{ p: 3 }}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={1.5} sx={{ mb: 2 }}>
+            <Box>
+              <Typography variant="h6" fontWeight={800} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                <EventRepeat color="primary" /> Sundays & Weekly Off Management
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                Configure company weekly offs, Saturday policy, or declare specific Sundays / dates as Week Off or Working Day.
+              </Typography>
+            </Box>
+            <Button size="small" variant="outlined" onClick={handleDeclareCurrentMonthSundays} sx={{ borderRadius: 2, fontWeight: 700 }}>
+              Declare This Month&apos;s Sundays as Week Off
+            </Button>
+          </Stack>
+
+          <Grid container spacing={3}>
+            <Grid item xs={12} md={6}>
+              <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 2.5, height: '100%' }}>
+                <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1.5 }}>
+                  Company Weekly Off Schedule
+                </Typography>
+                <Stack direction="row" flexWrap="wrap" gap={0.5} sx={{ mb: 2 }}>
+                  {WEEKDAY_LIST.map((day) => (
+                    <FormControlLabel
+                      key={day}
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={weekoffRule.weekly_off_days.includes(day)}
+                          onChange={() => handleToggleWeekoffDay(day)}
+                        />
+                      }
+                      label={<Typography variant="body2">{day.slice(0, 3)}</Typography>}
+                      sx={{ mr: 1.5 }}
+                    />
+                  ))}
+                </Stack>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  label="Saturday Off Policy"
+                  value={weekoffRule.saturday_policy}
+                  onChange={(e) => setWeekoffRule((prev) => ({ ...prev, saturday_policy: e.target.value }))}
+                  sx={{ mb: 2 }}
+                >
+                  <MenuItem value="all_working">All Saturdays Working (unless checked above)</MenuItem>
+                  <MenuItem value="all_off">All Saturdays Weekly Off</MenuItem>
+                  <MenuItem value="2nd_and_4th_off">2nd &amp; 4th Saturdays Weekly Off</MenuItem>
+                  <MenuItem value="1st_and_3rd_off">1st &amp; 3rd Saturdays Weekly Off</MenuItem>
+                </TextField>
+                <Button variant="contained" size="small" onClick={handleSaveWeekoffRule} sx={{ bgcolor: '#4f46e5', fontWeight: 700 }}>
+                  Save Weekly Off Schedule
+                </Button>
+              </Paper>
+            </Grid>
+
+            <Grid item xs={12} md={6}>
+              <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 2.5, height: '100%' }}>
+                <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1.5 }}>
+                  Declare Specific Week Off or Working Sunday
+                </Typography>
+                <Grid container spacing={1.5} alignItems="center" sx={{ mb: 2 }}>
+                  <Grid item xs={12} sm={4}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      type="date"
+                      label="Date"
+                      value={overrideForm.override_date}
+                      onChange={(e) => setOverrideForm((prev) => ({ ...prev, override_date: e.target.value }))}
+                      slotProps={{ inputLabel: { shrink: true } }}
+                    />
+                  </Grid>
+                  <Grid item xs={12} sm={4}>
+                    <TextField
+                      select
+                      fullWidth
+                      size="small"
+                      label="Type"
+                      value={overrideForm.day_type}
+                      onChange={(e) => setOverrideForm((prev) => ({ ...prev, day_type: e.target.value }))}
+                    >
+                      <MenuItem value="week_off">Declare Week Off</MenuItem>
+                      <MenuItem value="working_day">Declare Working Day (Override Sunday/Off)</MenuItem>
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={12} sm={4}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Title / Note"
+                      placeholder="e.g. Sunday Off"
+                      value={overrideForm.title}
+                      onChange={(e) => setOverrideForm((prev) => ({ ...prev, title: e.target.value }))}
+                    />
+                  </Grid>
+                </Grid>
+                <Button variant="outlined" size="small" onClick={handleAddWeekoffOverride} sx={{ fontWeight: 700, mb: 2 }}>
+                  Declare Date Override
+                </Button>
+
+                {weekoffOverrides.length > 0 && (
+                  <TableContainer sx={{ maxHeight: 165 }}>
+                    <Table size="small" stickyHeader>
+                      <TableHead>
+                        <TableRow>
+                          <TableCell sx={{ fontWeight: 700 }}>Date</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Type</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>Title</TableCell>
+                          <TableCell align="right" sx={{ fontWeight: 700 }}>Action</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {weekoffOverrides.map((ov) => (
+                          <TableRow key={ov.id} hover>
+                            <TableCell>{String(ov.override_date).split('T')[0]}</TableCell>
+                            <TableCell>
+                              <Chip
+                                size="small"
+                                label={ov.day_type === 'working_day' ? 'Working Day' : 'Week Off'}
+                                color={ov.day_type === 'working_day' ? 'primary' : 'default'}
+                                sx={{ fontWeight: 700, height: 22 }}
+                              />
+                            </TableCell>
+                            <TableCell>{ov.title || '—'}</TableCell>
+                            <TableCell align="right">
+                              <IconButton size="small" color="error" onClick={() => handleDeleteOverride(ov.id)}>
+                                <Delete fontSize="small" />
+                              </IconButton>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                )}
+              </Paper>
+            </Grid>
+          </Grid>
+        </CardContent>
+      </Card>
 
       {/* Holidays Table */}
       <Card sx={{ ...shellCardSx }}>

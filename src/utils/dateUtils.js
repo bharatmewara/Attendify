@@ -66,12 +66,28 @@ export const formatDisplayTime = (timeVal) => {
 
 export const getAttendanceStatusConfig = (status, record = {}) => {
   const s = String(status || '').toLowerCase();
-  const hlApplied = Boolean(record.hl_applied || s === 'half_day');
-  const isPast = record.work_date && toDateKey(record.work_date) < toDateKey(new Date());
-  const hasIn = Boolean(record.punch_in_time);
-  const hasOut = Boolean(record.punch_out_time);
+  const isEarlyRelease = Boolean(record?.is_early_release);
+  const hlApplied = !isEarlyRelease && Boolean(record?.hl_applied || s === 'half_day');
+  const isPast = record?.work_date && toDateKey(record.work_date) < toDateKey(new Date());
+  const hasIn = Boolean(record?.punch_in_time);
+  const hasOut = Boolean(record?.punch_out_time);
 
-  // Missing punches detection on past dates
+  // Early Release approved -> ALWAYS Full Day Present & punch-out is NOT required
+  if (isEarlyRelease && (hasIn || s === 'present' || s === 'half_day')) {
+    return {
+      code: 'ER',
+      label: 'Early Release (Full Day)',
+      color: 'success',
+      bg: '#f0fdf4',
+      border: '#16a34a',
+      chipBg: '#15803d',
+      textColor: '#ffffff',
+      isEarlyRelease: true,
+      isMissingPunch: false,
+    };
+  }
+
+  // Missing punches detection on past dates (never triggers on Early Release)
   if (isPast && hasIn && !hasOut) {
     return {
       code: 'MP',
@@ -187,4 +203,52 @@ export const getAttendanceStatusConfig = (status, record = {}) => {
     textColor: '#ffffff',
     isMissingPunch: false,
   };
+};
+
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+export const evaluateClientDateWeekoff = (dateOrKey, weekoffConfig = null) => {
+  const key = toDateKey(dateOrKey);
+  if (!key) return { isWeeklyOff: false, isDeclaredWorking: false, label: null };
+
+  const overrides = Array.isArray(weekoffConfig?.overrides) ? weekoffConfig.overrides : [];
+  const ov = overrides.find((o) => toDateKey(o.override_date) === key);
+  if (ov) {
+    if (ov.day_type === 'working_day') {
+      return { isWeeklyOff: false, isDeclaredWorking: true, label: ov.title || 'Declared Working Day' };
+    }
+    return { isWeeklyOff: true, isDeclaredWorking: false, label: ov.title || 'Declared Week Off' };
+  }
+
+  const parts = key.split('-').map(Number);
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return { isWeeklyOff: false, isDeclaredWorking: false, label: null };
+  }
+  const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+  const dayName = WEEKDAY_NAMES[dt.getDay()];
+  const nth = Math.floor((parts[2] - 1) / 7) + 1;
+  const ord = nth === 1 ? '1st' : nth === 2 ? '2nd' : nth === 3 ? '3rd' : `${nth}th`;
+
+  const rule = weekoffConfig?.rule;
+  const offDays = Array.isArray(rule?.weekly_off_days)
+    ? rule.weekly_off_days.map((d) => String(d).toLowerCase())
+    : ['sunday'];
+  const satPolicy = String(rule?.saturday_policy || 'all_working');
+
+  if (dayName === 'Saturday') {
+    if (satPolicy === 'all_off' || offDays.includes('saturday')) {
+      return { isWeeklyOff: true, isDeclaredWorking: false, label: 'Saturday (Weekly Off)' };
+    }
+    if (satPolicy === '2nd_and_4th_off' && (nth === 2 || nth === 4)) {
+      return { isWeeklyOff: true, isDeclaredWorking: false, label: `${ord} Saturday Off` };
+    }
+    if (satPolicy === '1st_and_3rd_off' && (nth === 1 || nth === 3)) {
+      return { isWeeklyOff: true, isDeclaredWorking: false, label: `${ord} Saturday Off` };
+    }
+  }
+
+  if (offDays.includes(dayName.toLowerCase())) {
+    return { isWeeklyOff: true, isDeclaredWorking: false, label: `${dayName} (Weekly Off)` };
+  }
+  return { isWeeklyOff: false, isDeclaredWorking: false, label: null };
 };

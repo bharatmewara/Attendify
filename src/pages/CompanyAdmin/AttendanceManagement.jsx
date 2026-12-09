@@ -741,7 +741,11 @@ export default function AttendanceManagement() {
                             </TableCell>
                             <TableCell>{formatDisplayTime(record.punch_in_time)}</TableCell>
                             <TableCell>
-                              {formatDisplayTime(record.punch_out_time)}
+                              {record.punch_out_time
+                                ? formatDisplayTime(record.punch_out_time)
+                                : record.is_early_release
+                                  ? <Typography variant="caption" color="success.dark" fontWeight={700}>Not Required (ER)</Typography>
+                                  : '—'}
                               {record.early_punch_out_reason && (
                                 <Tooltip title={record.early_punch_out_reason}>
                                   <Typography
@@ -866,7 +870,11 @@ export default function AttendanceManagement() {
                       <TableCell>{formatDateKey(record.work_date, { day: '2-digit', month: 'short', year: 'numeric' })}</TableCell>
                       <TableCell>{formatDisplayTime(record.punch_in_time)}</TableCell>
                       <TableCell>
-                        {formatDisplayTime(record.punch_out_time)}
+                        {record.punch_out_time
+                          ? formatDisplayTime(record.punch_out_time)
+                          : record.is_early_release
+                            ? <Typography variant="caption" color="success.dark" fontWeight={700}>Not Required (ER)</Typography>
+                            : '—'}
                         {record.early_punch_out_reason && (
                           <Tooltip title={record.early_punch_out_reason}>
                             <Typography

@@ -18,6 +18,7 @@ import {
   getDayWiseGroupedAttendanceService,
   autoMarkAbsentService,
 } from '../services/attendanceCalculationService.js';
+import { loadCompanyWeekoffConfig, evaluateDateWeekoff } from '../utils/weekoffHelper.js';
 
 const router = express.Router();
 const ATTENDANCE_TZ_OFFSET = process.env.ATTENDANCE_TZ_OFFSET || '+05:30';
@@ -232,18 +233,15 @@ async function isHolidayOrLeaveOrWeeklyOff(companyId, employeeId, dateStr, shift
     );
     if (leaveRes.rows.length > 0) return true;
 
-    if (shift && shift.working_days) {
-      const days = typeof shift.working_days === 'string' ? JSON.parse(shift.working_days) : shift.working_days;
-      if (Array.isArray(days) && days.length > 0) {
-        const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-        const dateObj = new Date(dateStr);
-        const currentDayName = dayNames[dateObj.getDay()];
-        const isWorking = days.some(
-          (d) => String(d).toLowerCase() === currentDayName.toLowerCase() || Number(d) === dateObj.getDay(),
-        );
-        if (!isWorking) return true;
-      }
-    }
+    const weekoffCfg = await loadCompanyWeekoffConfig(companyId, dateStr, dateStr);
+    const woEval = evaluateDateWeekoff({
+      dateStr,
+      rule: weekoffCfg.rule,
+      overridesMap: weekoffCfg.overridesMap,
+      shift,
+    });
+    if (woEval.isDeclaredWorking) return false;
+    if (woEval.isWeeklyOff) return true;
   } catch (err) {
     console.error('isHolidayOrLeaveOrWeeklyOff error:', err.message);
   }
@@ -273,8 +271,12 @@ router.post('/punch-in', authenticate, tenantIsolation, enforceOfficePunchIpForE
       return res.status(400).json({ message: 'Already punched in today' });
     }
 
-    // Get employee shift
-    const shift = await getShiftForWorkDate(employeeId, today, req.companyId);
+    // Get employee shift & check if admin already declared today as early release
+    const [shift, earlyReleaseEntry] = await Promise.all([
+      getShiftForWorkDate(employeeId, today, req.companyId),
+      isDateEarlyRelease(req.companyId, today),
+    ]);
+    const isEarlyRelease = Boolean(earlyReleaseEntry);
     const punchInTime = new Date();
     let lateMinutes = 0;
     let status = 'present';
@@ -316,7 +318,7 @@ router.post('/punch-in', authenticate, tenantIsolation, enforceOfficePunchIpForE
           thresholdCrossed = true;
         }
 
-        if (thresholdCrossed) {
+        if (thresholdCrossed && !isEarlyRelease) {
           const isOffOrLeave = await isHolidayOrLeaveOrWeeklyOff(req.companyId, employeeId, today, shift);
           if (!isOffOrLeave) {
             status = 'half_day';
@@ -328,18 +330,19 @@ router.post('/punch-in', authenticate, tenantIsolation, enforceOfficePunchIpForE
 
     const result = await query(
       `INSERT INTO attendance_records (
-         employee_id, company_id, work_date, punch_in_time, late_minutes, status, hl_applied, source, punch_in_location
+         employee_id, company_id, work_date, punch_in_time, late_minutes, status, hl_applied, is_early_release, source, punch_in_location
        )
-       VALUES ($1::int, $2::int, $3::date, $4::timestamptz, $5::int, $6, $7::boolean, 'web', $8::text)
+       VALUES ($1::int, $2::int, $3::date, $4::timestamptz, $5::int, $6, $7::boolean, $8::boolean, 'web', $9::text)
        ON CONFLICT (employee_id, work_date) 
        DO UPDATE SET
          punch_in_time = EXCLUDED.punch_in_time,
          late_minutes = EXCLUDED.late_minutes,
          punch_in_location = EXCLUDED.punch_in_location,
          status = EXCLUDED.status,
-         hl_applied = EXCLUDED.hl_applied
+         hl_applied = EXCLUDED.hl_applied,
+         is_early_release = EXCLUDED.is_early_release
        RETURNING *`,
-      [employeeId, req.companyId, today, punchInTime, lateMinutes, status, hlApplied, location]
+      [employeeId, req.companyId, today, punchInTime, lateMinutes, status, hlApplied, isEarlyRelease, location]
     );
 
     await logAudit({
@@ -514,8 +517,18 @@ const getTodayAttendanceStatus = async (req, res) => {
       is_punch_allowed = await isCompanyIpAllowedByPolicy(req.companyId, ip, 'punch_allowed');
     }
 
-    const shift = await getShiftForWorkDate(empResult.rows[0].id, today, req.companyId);
-    const earlyReleaseEntry = await isDateEarlyRelease(req.companyId, today);
+    const [shift, earlyReleaseEntry, weekoffCfg] = await Promise.all([
+      getShiftForWorkDate(empResult.rows[0].id, today, req.companyId),
+      isDateEarlyRelease(req.companyId, today),
+      loadCompanyWeekoffConfig(req.companyId, today, today),
+    ]);
+    const weekoffInfo = evaluateDateWeekoff({
+      dateStr: today,
+      rule: weekoffCfg.rule,
+      overridesMap: weekoffCfg.overridesMap,
+      shift,
+    });
+    const isEarlyReleaseDay = Boolean(earlyReleaseEntry || record?.is_early_release);
     let expected_hours = 9;
     if (shift && shift.start_time && shift.end_time) {
       const [sh, sm] = shift.start_time.split(':');
@@ -533,7 +546,10 @@ const getTodayAttendanceStatus = async (req, res) => {
       expected_hours,
       min_hours_full_day: Number(shift?.min_hours_full_day ?? 8),
       break_duration_minutes: Number(shift?.break_duration_minutes ?? 0),
-      is_early_release_day: Boolean(earlyReleaseEntry || record?.is_early_release),
+      is_early_release_day: isEarlyReleaseDay,
+      early_release_reason: earlyReleaseEntry?.reason || (record?.is_early_release ? 'Early release approved by admin' : null),
+      punch_out_required: !isEarlyReleaseDay,
+      weekoff_info: weekoffInfo,
       is_punch_allowed
     });
   } catch (error) {
@@ -564,10 +580,23 @@ router.get('/records', authenticate, tenantIsolation, async (req, res) => {
     }
 
     let queryText = `
-      SELECT ar.*, e.first_name, e.last_name, e.employee_code
+      SELECT
+        ar.*,
+        CASE
+          WHEN (COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AND ar.punch_in_time IS NOT NULL THEN 'present'
+          ELSE ar.status
+        END AS status,
+        CASE
+          WHEN (COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AND ar.punch_in_time IS NOT NULL THEN FALSE
+          ELSE ar.hl_applied
+        END AS hl_applied,
+        (COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AS is_early_release,
+        cer.reason AS early_release_reason,
+        e.first_name, e.last_name, e.employee_code
       FROM attendance_records ar
       JOIN employees e ON ar.employee_id = e.id
       LEFT JOIN users u ON e.user_id = u.id
+      LEFT JOIN company_early_releases cer ON cer.company_id = ar.company_id AND cer.release_date = ar.work_date
       WHERE ($1::int IS NULL OR ar.company_id = $1)
     `;
     const params = [req.companyId];
@@ -1021,19 +1050,20 @@ router.put('/regularization-requests/:id', authenticate, authorize('company_admi
 
 // ─── Early Release Endpoints (Company Admin Feature) ─────────────────────────
 
-// Get all early releases for company
+// Get all early releases for company (readable by both admins & employees)
 router.get(
   '/early-releases',
   authenticate,
-  authorize('company_admin', 'super_admin'),
   tenantIsolation,
   requireCompanyContext,
   async (req, res) => {
     try {
       const result = await query(
-        `SELECT er.*, u.full_name as created_by_name
+        `SELECT er.*,
+                COALESCE(NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), ''), u.email) AS created_by_name
          FROM company_early_releases er
          LEFT JOIN users u ON u.id = er.created_by
+         LEFT JOIN employees e ON e.user_id = u.id AND e.company_id = er.company_id
          WHERE er.company_id = $1::int
          ORDER BY er.release_date DESC`,
         [req.companyId],
@@ -1070,12 +1100,14 @@ router.post(
       );
 
       // Reconcile all attendance records on this date:
-      // Any employee who punched in and was marked half_day or early leave is credited as present (full day)!
+      // Any employee who punched in (present, half_day, early leave, or even unpunched-out) is credited as full-day Present!
       const updateResult = await query(
         `UPDATE attendance_records
          SET status = 'present',
              is_early_release = TRUE,
              hl_applied = FALSE,
+             early_leave_minutes = 0,
+             is_early_exit = FALSE,
              notes = CASE
                WHEN notes IS NULL OR notes = '' THEN 'Early release approved by admin'
                WHEN notes NOT LIKE '%Early release approved by admin%' THEN notes || '; Early release approved by admin'
@@ -1085,7 +1117,6 @@ router.post(
          WHERE company_id = $1::int
            AND work_date = $2::date
            AND punch_in_time IS NOT NULL
-           AND status = 'half_day'
          RETURNING id`,
         [req.companyId, targetDate],
       );

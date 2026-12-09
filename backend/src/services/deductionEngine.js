@@ -115,6 +115,12 @@ export function reconcileAttendanceAndLeaveEvents({
       continue;
     }
 
+    // Early release approved (with punch-in or status present) -> ALWAYS Full Day Present (zero half-day/absent/early-leave penalty)
+    if (rec.is_early_release && (rec.punch_in_time || status === 'present' || status === 'half_day')) {
+      presentDays += 1;
+      continue;
+    }
+
     if (status === 'present') {
       presentDays += 1;
     } else if (status === 'on_duty') {

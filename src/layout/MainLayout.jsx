@@ -65,7 +65,7 @@ const MainLayout = () => {
   }, [location.pathname, user]);
 
   return (
-    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: '#F8FAFC' }}>
+    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: '#F4F6FB' }}>
       <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} companyProfile={companyProfile} />
       <Box component="main" sx={{ flexGrow: 1, minWidth: 0 }}>
         <Box sx={{ position: 'relative' }}>
@@ -77,7 +77,7 @@ const MainLayout = () => {
             <MenuRoundedIcon />
           </IconButton>
         </Box>
-        <Outlet />
+        <Outlet context={{ companyProfile }} />
         {companyProfile && (user?.role === 'company_admin' || user?.role === 'employee') ? (
           <Box
             component="footer"

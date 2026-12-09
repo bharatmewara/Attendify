@@ -258,9 +258,14 @@ export async function calculateEmployeePayroll({
     incentiveTotal,
   ] = await Promise.all([
     query(
-      `SELECT * FROM attendance_records
-       WHERE employee_id = $1 AND work_date BETWEEN $2::date AND $3::date
-       ORDER BY work_date ASC`,
+      `SELECT
+         ar.*,
+         (COALESCE(ar.is_early_release, FALSE) OR cer.id IS NOT NULL) AS is_early_release
+       FROM attendance_records ar
+       LEFT JOIN company_early_releases cer
+         ON cer.company_id = ar.company_id AND cer.release_date = ar.work_date
+       WHERE ar.employee_id = $1 AND ar.work_date BETWEEN $2::date AND $3::date
+       ORDER BY ar.work_date ASC`,
       [employeeId, periodStart, periodEnd],
     ),
     query(

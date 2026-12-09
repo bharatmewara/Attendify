@@ -37,7 +37,7 @@ import {
 } from '@mui/icons-material';
 import { apiRequest } from '../../lib/api';
 import { formatDuration, formatHoursDiff } from '../../utils/durationFormatter';
-import { toDateKey, formatDateKey, formatDisplayTime, getAttendanceStatusConfig } from '../../utils/dateUtils';
+import { toDateKey, formatDateKey, formatDisplayTime, getAttendanceStatusConfig, evaluateClientDateWeekoff } from '../../utils/dateUtils';
 
 const shellCardSx = {
   borderRadius: 3,
@@ -61,6 +61,8 @@ export default function EmployeeAttendance() {
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [records, setRecords] = useState([]);
   const [holidays, setHolidays] = useState([]);
+  const [earlyReleases, setEarlyReleases] = useState([]);
+  const [weekoffConfig, setWeekoffConfig] = useState(null);
   const [summary, setSummary] = useState(null);
   const [expectedHours, setExpectedHours] = useState(9);
   const [selectedDate, setSelectedDate] = useState(toDateKey(new Date()));
@@ -72,15 +74,19 @@ export default function EmployeeAttendance() {
       const startRecord = toDateKey(new Date(year, month - 1, 1));
       const endRecord = toDateKey(new Date(year, month, 0));
 
-      const [recordsRes, holidayRes, todayRes, summaryRes] = await Promise.all([
+      const [recordsRes, holidayRes, todayRes, summaryRes, earlyRes, weekoffRes] = await Promise.all([
         apiRequest(`/attendance/records?start_date=${startRecord}&end_date=${endRecord}`).catch(() => []),
         apiRequest(`/holidays?year=${year}`).catch(() => []),
         apiRequest('/attendance/today').catch(() => null),
         apiRequest(`/attendance/summary?start_date=${startRecord}&end_date=${endRecord}`).catch(() => null),
+        apiRequest('/attendance/early-releases').catch(() => []),
+        apiRequest(`/holidays/weekoff-config?start_date=${startRecord}&end_date=${endRecord}`).catch(() => null),
       ]);
 
       setRecords(Array.isArray(recordsRes) ? recordsRes : []);
       setHolidays(Array.isArray(holidayRes) ? holidayRes : []);
+      setEarlyReleases(Array.isArray(earlyRes) ? earlyRes : []);
+      setWeekoffConfig(weekoffRes || null);
       setSummary(summaryRes);
       if (todayRes?.expected_hours) {
         setExpectedHours(Number(todayRes.expected_hours));
@@ -187,8 +193,16 @@ export default function EmployeeAttendance() {
     return holidays.find((h) => toDateKey(h.holiday_date) === dateStr);
   };
 
+  const getEarlyReleaseForDate = (date) => {
+    if (!date) return null;
+    const dateStr = toDateKey(date);
+    return earlyReleases.find((er) => toDateKey(er.release_date) === dateStr);
+  };
+
   const selectedRecord = getRecordForDate(selectedDate);
   const selectedHoliday = getHolidayForDate(selectedDate);
+  const selectedEarlyRelease = getEarlyReleaseForDate(selectedDate);
+  const selectedWeekoff = evaluateClientDateWeekoff(selectedDate, weekoffConfig);
   const todayKey = toDateKey(new Date());
 
   // Upcoming holidays in next 30 days
@@ -403,7 +417,10 @@ export default function EmployeeAttendance() {
                 const isToday = todayKey === dateStr;
                 const record = getRecordForDate(day);
                 const holiday = getHolidayForDate(day);
-                const statusCfg = getAttendanceStatusConfig(record?.status, record);
+                const earlyRel = getEarlyReleaseForDate(day);
+                const weekoff = evaluateClientDateWeekoff(dateStr, weekoffConfig);
+                const effectiveRec = record ? { ...record, is_early_release: Boolean(record.is_early_release || (earlyRel && record.punch_in_time)) } : null;
+                const statusCfg = getAttendanceStatusConfig(effectiveRec?.status, effectiveRec || {});
 
                 let cellBg = '#ffffff';
                 let cellBorder = 'rgba(0,0,0,0.08)';
@@ -414,11 +431,14 @@ export default function EmployeeAttendance() {
                 } else if (holiday) {
                   cellBg = '#fefce8';
                   cellBorder = 'rgba(234,179,8,0.4)';
-                } else if (record) {
+                } else if (effectiveRec) {
                   cellBg = statusCfg.bg;
                   if (statusCfg.isMissingPunch) {
                     cellBorder = '#ea580c';
                   }
+                } else if (weekoff.isWeeklyOff) {
+                  cellBg = '#f1f5f9';
+                  cellBorder = 'rgba(148,163,184,0.45)';
                 }
 
                 return (
@@ -464,7 +484,7 @@ export default function EmployeeAttendance() {
                         {day.getDate()}
                       </Typography>
 
-                      {record && (
+                      {effectiveRec ? (
                         <Tooltip title={statusCfg.label}>
                           <Chip
                             size="small"
@@ -479,16 +499,29 @@ export default function EmployeeAttendance() {
                             }}
                           />
                         </Tooltip>
-                      )}
-
-                      {holiday && !record && (
+                      ) : holiday ? (
                         <Tooltip title={holiday.name}>
                           <BeachAccess sx={{ fontSize: 16, color: '#ca8a04' }} />
                         </Tooltip>
-                      )}
+                      ) : weekoff.isWeeklyOff ? (
+                        <Tooltip title={weekoff.label || 'Weekly Off'}>
+                          <Chip
+                            size="small"
+                            label="WO"
+                            sx={{
+                              height: 20,
+                              minWidth: 24,
+                              bgcolor: '#64748b',
+                              color: '#ffffff',
+                              '& .MuiChip-label': { px: 0.75, fontSize: '0.65rem' },
+                              fontWeight: 800,
+                            }}
+                          />
+                        </Tooltip>
+                      ) : null}
                     </Box>
 
-                    {/* Missing Punch Ring/Alert Indicator */}
+                    {/* Missing Punch Ring/Alert Indicator (never on Early Release) */}
                     {statusCfg.isMissingPunch && (
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, bgcolor: '#ffedd5', p: 0.25, px: 0.75, borderRadius: 1.5, my: 'auto' }}>
                         <WarningAmber sx={{ fontSize: 12, color: '#c2410c' }} />
@@ -496,6 +529,13 @@ export default function EmployeeAttendance() {
                           Missed Punch Out
                         </Typography>
                       </Box>
+                    )}
+
+                    {/* Early Release Label */}
+                    {(effectiveRec?.is_early_release || earlyRel) && (
+                      <Typography variant="caption" sx={{ color: '#15803d', fontWeight: 700, fontSize: '0.65rem', mt: 0.25 }}>
+                        Early Release • Full Day
+                      </Typography>
                     )}
 
                     {/* Holiday Display */}
@@ -507,22 +547,35 @@ export default function EmployeeAttendance() {
                       </Box>
                     )}
 
+                    {/* Weekly Off Display */}
+                    {!holiday && !effectiveRec && weekoff.isWeeklyOff && (
+                      <Box sx={{ mt: 'auto' }}>
+                        <Typography variant="caption" sx={{ color: '#475569', fontWeight: 600, fontSize: '0.68rem' }}>
+                          {weekoff.label || 'Weekly Off'}
+                        </Typography>
+                      </Box>
+                    )}
+
                     {/* Punch Times & Duration */}
-                    {!holiday && record && record.punch_in_time && (
+                    {!holiday && effectiveRec && effectiveRec.punch_in_time && (
                       <Box sx={{ mt: 'auto', display: { xs: 'none', md: 'block' } }}>
                         <Typography variant="caption" sx={{ display: 'flex', justifyContent: 'space-between', color: 'text.secondary', fontWeight: 500, fontSize: '0.68rem', mb: 0.25 }}>
                           <Box component="span" sx={{ color: 'success.main', fontWeight: 700 }}>In:</Box>
-                          {formatDisplayTime(record.punch_in_time)}
+                          {formatDisplayTime(effectiveRec.punch_in_time)}
                         </Typography>
-                        {record.punch_out_time ? (
+                        {effectiveRec.punch_out_time ? (
                           <Typography variant="caption" sx={{ display: 'flex', justifyContent: 'space-between', color: 'text.secondary', fontWeight: 500, fontSize: '0.68rem' }}>
                             <Box component="span" sx={{ color: 'error.main', fontWeight: 700 }}>Out:</Box>
-                            {formatDisplayTime(record.punch_out_time)}
+                            {formatDisplayTime(effectiveRec.punch_out_time)}
+                          </Typography>
+                        ) : effectiveRec.is_early_release ? (
+                          <Typography variant="caption" sx={{ color: '#15803d', fontWeight: 700, fontSize: '0.65rem' }}>
+                            No Out Required
                           </Typography>
                         ) : null}
-                        {record.total_hours ? (
+                        {effectiveRec.total_hours ? (
                           <Typography variant="caption" sx={{ display: 'block', textAlign: 'right', color: 'text.primary', fontWeight: 800, mt: 0.25, fontSize: '0.7rem' }}>
-                            {formatDuration(record.total_hours, { punchIn: record.punch_in_time, punchOut: record.punch_out_time })}
+                            {formatDuration(effectiveRec.total_hours, { punchIn: effectiveRec.punch_in_time, punchOut: effectiveRec.punch_out_time })}
                           </Typography>
                         ) : null}
                       </Box>
@@ -542,7 +595,10 @@ export default function EmployeeAttendance() {
                 {formatDateKey(selectedDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
               </Typography>
               <Stack direction="row" spacing={1}>
-                {(!selectedRecord || selectedRecord.status === 'absent' || !selectedRecord.punch_out_time || selectedRecord.hl_applied) && (
+                {(!selectedRecord ||
+                  (!selectedRecord.is_early_release &&
+                    (selectedRecord.status === 'absent' || !selectedRecord.punch_out_time || selectedRecord.hl_applied))) &&
+                  !( !selectedRecord && (selectedHoliday || selectedWeekoff?.isWeeklyOff) ) && (
                   <Button
                     variant="contained"
                     size="small"
@@ -571,9 +627,21 @@ export default function EmployeeAttendance() {
               </Alert>
             )}
 
+            {(selectedEarlyRelease || selectedRecord?.is_early_release) && (
+              <Alert severity="success" sx={{ mb: 2 }}>
+                <strong>Early Release Approved:</strong>{' '}
+                {selectedEarlyRelease?.reason || selectedRecord?.early_release_reason || 'Early release granted by admin'} — Punch-out is{' '}
+                <strong>not required</strong> and counts as <strong>Full Day Present</strong>.
+              </Alert>
+            )}
+
             {!selectedRecord ? (
               <Alert severity="info" sx={{ bgcolor: 'rgba(79,70,229,0.06)', border: '1px solid rgba(79,70,229,0.15)' }}>
-                {selectedHoliday ? 'No attendance logged — it is a company holiday.' : 'No attendance record logged for this date. You can submit an attendance regularization or On Duty request.'}
+                {selectedHoliday
+                  ? 'No attendance logged — it is a company holiday.'
+                  : selectedWeekoff?.isWeeklyOff
+                    ? `${selectedWeekoff.label || 'Weekly Off'} — No attendance punch required.`
+                    : 'No attendance record logged for this date. You can submit an attendance regularization or On Duty request.'}
               </Alert>
             ) : (
               <Grid container spacing={2} columns={{ xs: 1, sm: 2, md: 10 }} alignItems="stretch">
@@ -583,6 +651,7 @@ export default function EmployeeAttendance() {
                     <Box>
                       <Chip
                         label={
+                          selectedRecord.is_early_release ? 'Early Release (Full Day)' :
                           selectedRecord.status === 'on_duty' ? 'On Duty' :
                           selectedRecord.hl_applied || selectedRecord.status === 'half_day' ? 'Half Day' :
                           selectedRecord.status === 'present' ? 'Present' :
@@ -591,14 +660,14 @@ export default function EmployeeAttendance() {
                         }
                         size="small"
                         color={
-                          selectedRecord.status === 'present' ? 'success' :
+                          selectedRecord.is_early_release || selectedRecord.status === 'present' ? 'success' :
                           selectedRecord.status === 'absent' ? 'error' :
                           selectedRecord.status === 'on_duty' ? 'info' :
                           'warning'
                         }
                         sx={{ textTransform: 'capitalize', fontWeight: 800 }}
                       />
-                      {selectedRecord.hl_applied && (
+                      {!selectedRecord.is_early_release && selectedRecord.hl_applied && (
                         <Typography variant="caption" sx={{ color: '#ea580c', fontWeight: 600, mt: 0.5, display: 'block' }}>
                           HL Applied (Late / Deficit)
                         </Typography>
@@ -626,11 +695,29 @@ export default function EmployeeAttendance() {
                 <Grid item xs={1} sm={1} md={2}>
                   <Box sx={{ p: 2, bgcolor: '#ffffff', borderRadius: 2, height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', border: '1px solid rgba(0,0,0,0.08)' }}>
                     <Typography color="text.secondary" variant="body2" sx={{ mb: 0.5 }}>Punch Out</Typography>
-                    <Typography sx={{ fontWeight: 700, fontSize: '1.05rem', color: selectedRecord.punch_out_time ? 'error.main' : 'warning.main' }}>
-                      {selectedRecord.punch_out_time ? formatDisplayTime(selectedRecord.punch_out_time) : 'Missing'}
+                    <Typography
+                      sx={{
+                        fontWeight: 700,
+                        fontSize: '1.05rem',
+                        color: selectedRecord.punch_out_time
+                          ? 'error.main'
+                          : selectedRecord.is_early_release
+                            ? 'success.main'
+                            : 'warning.main',
+                      }}
+                    >
+                      {selectedRecord.punch_out_time
+                        ? formatDisplayTime(selectedRecord.punch_out_time)
+                        : selectedRecord.is_early_release
+                          ? 'Not Required'
+                          : 'Missing'}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      {selectedRecord.punch_out_time ? 'Logged' : 'Action needed'}
+                      {selectedRecord.punch_out_time
+                        ? 'Logged'
+                        : selectedRecord.is_early_release
+                          ? 'Early Release (Full Day)'
+                          : 'Action needed'}
                     </Typography>
                   </Box>
                 </Grid>
@@ -732,7 +819,13 @@ export default function EmployeeAttendance() {
                             />
                           </TableCell>
                           <TableCell>{formatDisplayTime(record.punch_in_time)}</TableCell>
-                          <TableCell>{formatDisplayTime(record.punch_out_time)}</TableCell>
+                          <TableCell>
+                            {record.punch_out_time
+                              ? formatDisplayTime(record.punch_out_time)
+                              : record.is_early_release
+                                ? 'Not Required (Early Release)'
+                                : '—'}
+                          </TableCell>
                           <TableCell sx={{ fontWeight: 700 }}>
                             {formatDuration(record.total_hours, { punchIn: record.punch_in_time, punchOut: record.punch_out_time })}
                           </TableCell>
@@ -752,7 +845,7 @@ export default function EmployeeAttendance() {
                             )}
                           </TableCell>
                           <TableCell align="center">
-                            {(!record.punch_out_time || record.status === 'absent' || record.hl_applied) && (
+                            {!record.is_early_release && (!record.punch_out_time || record.status === 'absent' || record.hl_applied) && (
                               <Button
                                 size="small"
                                 variant="text"
