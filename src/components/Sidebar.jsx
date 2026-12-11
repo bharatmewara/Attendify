@@ -141,7 +141,7 @@ const Sidebar = ({ mobileOpen, onClose, companyProfile }) => {
               display: 'block',
               width: '100%',
               maxWidth: 236,
-              maxHeight: 140,
+              maxHeight: 112,
               height: 'auto',
               objectFit: 'contain',
               mx: 'auto',

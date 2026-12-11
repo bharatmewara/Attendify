@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { query } from '../src/db.js';
+import express from 'express';
+import http from 'node:http';
+import jwt from 'jsonwebtoken';
+import { query, pool } from '../src/db.js';
+import { config } from '../src/config.js';
+import incentivesRouter from '../src/routes/incentives.routes.js';
 import {
   calculateIncentiveForSale,
   calculateSalesContributionFromRules,
@@ -198,5 +203,90 @@ test('Performance Month Attribution: Prior-month submission approved in later mo
     // Clean up test records
     await query(`DELETE FROM incentive_earnings WHERE submission_id = $1`, [testSub.id]);
     await query(`DELETE FROM incentive_submissions WHERE id = $1`, [testSub.id]);
+  }
+});
+
+test('PUT /incentives/rules saves rules and recalculates current month incentive submissions & earnings cleanly', async () => {
+  const client = await pool.connect();
+  const tag = Date.now();
+  let compId = null;
+  let adminId = null;
+  let empUserId = null;
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/incentives', incentivesRouter);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}/api/incentives`;
+
+  try {
+    compId = (await client.query(
+      `INSERT INTO companies (company_name, company_code, email, is_active) VALUES ($1, $2, $3, true) RETURNING id`,
+      [`IncRules Co ${tag}`, `IR_${tag}`, `ir_${tag}@test.com`],
+    )).rows[0].id;
+    adminId = (await client.query(
+      `INSERT INTO users (email, password_hash, role, company_id, is_active) VALUES ($1, 'hash', 'company_admin', $2, true) RETURNING id`,
+      [`ir_admin_${tag}@test.com`, compId],
+    )).rows[0].id;
+    empUserId = (await client.query(
+      `INSERT INTO users (email, password_hash, role, company_id, is_active) VALUES ($1, 'hash', 'employee', $2, true) RETURNING id`,
+      [`ir_emp_${tag}@test.com`, compId],
+    )).rows[0].id;
+    const empId = (await client.query(
+      `INSERT INTO employees (company_id, user_id, first_name, last_name, employee_code, status, joining_date)
+       VALUES ($1, $2, 'Rule', 'Tester', $3, 'active', '2026-01-01') RETURNING id`,
+      [compId, empUserId, `IR_${tag}`],
+    )).rows[0].id;
+
+    const now = new Date();
+    const curMonth = now.getMonth() + 1;
+    const curYear = now.getFullYear();
+
+    const subId = (await client.query(
+      `INSERT INTO incentive_submissions (
+         company_id, employee_id, client_name, product_name,
+         sms_quantity, rate, price, package_type, incentive_amount,
+         status, submitted_at, performance_month, performance_year
+       ) VALUES ($1, $2, 'Client X', 'Bulk SMS', 100000, 0.1, 10000, 'new', 200, 'approved', NOW(), $3, $4) RETURNING id`,
+      [compId, empId, curMonth, curYear],
+    )).rows[0].id;
+
+    await client.query(
+      `INSERT INTO incentive_earnings (
+         company_id, employee_id, submission_id, earned_month, earned_year, earned_at,
+         client_name, product_name, package_type, payment_mode, sms_quantity, price, incentive_amount, submitted_at
+       ) VALUES ($1, $2, $3, $4, $5, NOW(), 'Client X', 'Bulk SMS', 'new', 'UPI', 100000, 10000, 200, NOW())`,
+      [compId, empId, subId, curMonth, curYear],
+    );
+
+    const adminToken = jwt.sign({ userId: adminId, role: 'company_admin', companyId: compId }, config.jwtSecret, { expiresIn: '1h' });
+    const rulesRes = await fetch(`${baseUrl}/rules`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        config: {
+          version: 1,
+          renewal_multiplier: 0.5,
+          products: [
+            { name: 'Bulk SMS', active: true, rules: [{ mode: 'set', package_type: 'new', percent_of_price: 0.05 }] },
+          ],
+        },
+      }),
+    });
+    assert.equal(rulesRes.status, 200, 'PUT /incentives/rules must succeed without updated_at column error');
+    const body = await rulesRes.json();
+    assert.equal(body.updated_count, 1);
+
+    const updatedSub = (await client.query('SELECT incentive_amount FROM incentive_submissions WHERE id = $1', [subId])).rows[0];
+    const updatedEarn = (await client.query('SELECT incentive_amount FROM incentive_earnings WHERE submission_id = $1', [subId])).rows[0];
+    assert.equal(Number(updatedSub.incentive_amount), 500);
+    assert.equal(Number(updatedEarn.incentive_amount), 500);
+  } finally {
+    if (empUserId) await client.query('DELETE FROM users WHERE id = $1', [empUserId]).catch(() => {});
+    if (adminId) await client.query('DELETE FROM users WHERE id = $1', [adminId]).catch(() => {});
+    if (compId) await client.query('DELETE FROM companies WHERE id = $1', [compId]).catch(() => {});
+    client.release();
+    server.close();
   }
 });

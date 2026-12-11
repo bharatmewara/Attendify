@@ -375,7 +375,7 @@ router.delete('/companies/:id', authenticate, authorize('super_admin'), async (r
     await client.query('COMMIT');
 
     await logAudit({
-      companyId,
+      companyId: null,
       userId: req.user.id,
       action: 'delete',
       entityType: 'company',

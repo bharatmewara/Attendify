@@ -324,7 +324,7 @@ router.put(
       const currentYear = now.getFullYear();
 
       const currentSubmissions = await query(
-        `SELECT id, product_name, sms_quantity, rate, price, package_type
+        `SELECT id, product_name, sms_quantity, rate, price, package_type, status
          FROM incentive_submissions
          WHERE company_id = $1::int
            AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $2::int
@@ -346,11 +346,18 @@ router.put(
 
         await query(
           `UPDATE incentive_submissions
-           SET incentive_amount = $1,
-               updated_at = NOW()
+           SET incentive_amount = $1
            WHERE id = $2::int`,
           [newIncentive, sub.id],
         );
+        if (sub.status === 'approved') {
+          await query(
+            `UPDATE incentive_earnings
+             SET incentive_amount = $1
+             WHERE submission_id = $2::int`,
+            [newIncentive, sub.id],
+          );
+        }
         updatedCount++;
       }
 

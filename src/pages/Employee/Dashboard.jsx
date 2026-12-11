@@ -512,30 +512,11 @@ export default function EmployeeDashboard() {
                 </Box>
               </Typography>
             </Box>
-
             <Stack direction="row" spacing={1.5} alignItems="center" sx={{ flexShrink: 0 }}>
-              {companyLogoUrl ? (
-                <Box
-                  component="img"
-                  src={companyLogoUrl}
-                  alt={companyName}
-                  sx={{ height: 48, maxWidth: 150, objectFit: 'contain' }}
-                />
-              ) : null}
-              <Box sx={{ textAlign: { xs: 'left', sm: 'right' } }}>
-                <Typography variant="subtitle1" fontWeight={800} sx={{ color: '#0F172A', lineHeight: 1.15 }}>
-                  {companyName}
-                </Typography>
-                {companyProfile?.tagline ? (
-                  <Typography variant="caption" sx={{ color: '#6D28D9', fontWeight: 600 }}>
-                    {companyProfile.tagline}
-                  </Typography>
-                ) : null}
-              </Box>
-            </Stack>
           </Stack>
-        </CardContent>
-      </Card>
+        </Stack>
+      </CardContent>
+    </Card>
 
       {/* 4 KPI Summary Stat Cards */}
       <Grid container spacing={2.5} sx={{ mb: 3 }}>
