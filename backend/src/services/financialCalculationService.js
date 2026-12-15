@@ -644,3 +644,26 @@ export async function syncIncentiveStatus({
 
   return updated;
 }
+
+/**
+ * Sum target/sales contribution across incentive submission rows, honoring
+ * rule-defined target_percent / percent_of_price splits and falling back to
+ * full sale price when no target percentage applies.
+ */
+export function sumSalesContributionForSubmissions(rows = [], rulesConfig = null) {
+  let total = 0;
+  for (const row of rows) {
+    const contrib = calculateSalesContributionFromRules({
+      config: rulesConfig,
+      productName: row.product_name,
+      smsQuantity: row.sms_quantity,
+      rate: row.rate,
+      price: row.price,
+      packageType: row.package_type,
+    });
+    total += contrib.rule_percentage > 0
+      ? Number(contrib.sales_contribution || 0)
+      : Number(row.price || 0);
+  }
+  return roundMoney(total);
+}

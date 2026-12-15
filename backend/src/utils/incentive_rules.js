@@ -41,10 +41,24 @@ export const defaultIncentiveRulesConfigV1 = () => ({
       ],
     },
     { name: 'WhatsApp Meta Setup', active: true, rules: [{ mode: 'set', flat: 100 }] },
-    { name: 'WhatsApp Meta Recharge', active: true, rules: [{ mode: 'set', max_price: 5000, flat: 100 }] },
+    {
+      name: 'WhatsApp Meta Recharge',
+      active: true,
+      rules: [
+        { mode: 'set', package_type: 'all', min_price: 0, max_price: 5000, flat: 100, target_percent: 0.20, priority: 0 },
+        { mode: 'set', package_type: 'all', min_price: 5001, target_percent: 0.20, percent_of_target: 0.10, priority: 1 },
+      ],
+    },
     { name: 'WhatsApp Meta Subscription', active: true, rules: [{ mode: 'set', flat: 200 }] },
     { name: 'RCS Setup', active: true, rules: [{ mode: 'set', flat: 100 }] },
-    { name: 'RCS Recharge', active: true, rules: [{ mode: 'set', max_price: 15000, flat: 100 }] },
+    {
+      name: 'RCS Recharge',
+      active: true,
+      rules: [
+        { mode: 'set', package_type: 'all', min_price: 0, max_price: 5000, flat: 100, target_percent: 0.20, priority: 0 },
+        { mode: 'set', package_type: 'all', min_price: 5001, target_percent: 0.20, percent_of_target: 0.10, priority: 1 },
+      ],
+    },
   ],
 });
 
@@ -101,6 +115,8 @@ export const validateIncentiveRulesConfigV1 = (config) => {
         'max_price',
         'flat',
         'percent_of_price',
+        'target_percent',
+        'percent_of_target',
         'priority',
       ];
       for (const f of numericFields) {
@@ -110,13 +126,20 @@ export const validateIncentiveRulesConfigV1 = (config) => {
         }
       }
 
-      if (!Object.prototype.hasOwnProperty.call(rule, 'flat') && !Object.prototype.hasOwnProperty.call(rule, 'percent_of_price')) {
-        return { ok: false, message: `Rule must include flat or percent_of_price in ${product.name}.` };
+      if (
+        !Object.prototype.hasOwnProperty.call(rule, 'flat')
+        && !Object.prototype.hasOwnProperty.call(rule, 'percent_of_price')
+        && !Object.prototype.hasOwnProperty.call(rule, 'percent_of_target')
+        && !Object.prototype.hasOwnProperty.call(rule, 'target_percent')
+      ) {
+        return { ok: false, message: `Rule must include flat, percent_of_price, percent_of_target, or target_percent in ${product.name}.` };
       }
 
-      if (Object.prototype.hasOwnProperty.call(rule, 'percent_of_price')) {
-        const pct = Number(rule.percent_of_price);
-        if (!isNumber(pct) || pct < 0 || pct > 1) return { ok: false, message: `percent_of_price must be between 0 and 1 in ${product.name}.` };
+      for (const pctField of ['percent_of_price', 'target_percent', 'percent_of_target']) {
+        if (Object.prototype.hasOwnProperty.call(rule, pctField) && rule[pctField] !== null && rule[pctField] !== undefined) {
+          const pct = Number(rule[pctField]);
+          if (!isNumber(pct) || pct < 0 || pct > 1) return { ok: false, message: `${pctField} must be between 0 and 1 in ${product.name}.` };
+        }
       }
     }
   }
@@ -152,6 +175,36 @@ export const isProductActiveInRules = (config, productName) => {
   return product.active !== false;
 };
 
+const ruleMatchesSale = (rule, { qty, rateNum, priceNum, packageType }) => {
+  if (rule.package_type && rule.package_type !== 'all') {
+    if (String(rule.package_type).toLowerCase() !== String(packageType || 'new').toLowerCase()) {
+      return false;
+    }
+  }
+
+  const qtyMin = getNumericBound(rule, ['min_qty', 'min_order']);
+  const qtyMax = getNumericBound(rule, ['max_qty', 'max_order']);
+  const rateMin = getNumericBound(rule, ['min_rate']);
+  const rateMax = getNumericBound(rule, ['max_rate']);
+  const priceMin = getNumericBound(rule, ['min_price']);
+  const priceMax = getNumericBound(rule, ['max_price']);
+
+  const qtyMinCondition = getCondition(rule, ['min_qty_condition', 'min_order_condition', 'min_condition'], '>=');
+  const qtyMaxCondition = getCondition(rule, ['max_qty_condition', 'max_order_condition', 'max_condition'], '<=');
+  const rateMinCondition = getCondition(rule, ['min_rate_condition', 'min_condition'], '>=');
+  const rateMaxCondition = getCondition(rule, ['max_rate_condition', 'max_condition'], '<=');
+  const priceMinCondition = getCondition(rule, ['min_price_condition', 'min_condition'], '>=');
+  const priceMaxCondition = getCondition(rule, ['max_price_condition', 'max_condition'], '<=');
+
+  const matchQty = matchesRange(qty, qtyMin, qtyMax, qtyMinCondition, qtyMaxCondition);
+  const matchRate = rateNum === null
+    ? matchesRange(0, rateMin, rateMax, rateMinCondition, rateMaxCondition)
+    : matchesRange(rateNum, rateMin, rateMax, rateMinCondition, rateMaxCondition);
+  const matchPrice = matchesRange(priceNum, priceMin, priceMax, priceMinCondition, priceMaxCondition);
+
+  return matchQty && matchRate && matchPrice;
+};
+
 export const calculateIncentiveFromRules = ({
   config,
   productName,
@@ -178,37 +231,20 @@ export const calculateIncentiveFromRules = ({
   let explicitRenewApplied = false;
 
   for (const rule of rules) {
-    if (rule.package_type && rule.package_type !== 'all') {
-      if (String(rule.package_type).toLowerCase() !== String(packageType || 'new').toLowerCase()) {
-        continue;
-      }
-    }
-
-    const qtyMin = getNumericBound(rule, ['min_qty', 'min_order']);
-    const qtyMax = getNumericBound(rule, ['max_qty', 'max_order']);
-    const rateMin = getNumericBound(rule, ['min_rate']);
-    const rateMax = getNumericBound(rule, ['max_rate']);
-    const priceMin = getNumericBound(rule, ['min_price']);
-    const priceMax = getNumericBound(rule, ['max_price']);
-
-    const qtyMinCondition = getCondition(rule, ['min_qty_condition', 'min_order_condition', 'min_condition'], '>=');
-    const qtyMaxCondition = getCondition(rule, ['max_qty_condition', 'max_order_condition', 'max_condition'], '<=');
-    const rateMinCondition = getCondition(rule, ['min_rate_condition', 'min_condition'], '>=');
-    const rateMaxCondition = getCondition(rule, ['max_rate_condition', 'max_condition'], '<=');
-    const priceMinCondition = getCondition(rule, ['min_price_condition', 'min_condition'], '>=');
-    const priceMaxCondition = getCondition(rule, ['max_price_condition', 'max_condition'], '<=');
-
-    const matchQty = matchesRange(qty, qtyMin, qtyMax, qtyMinCondition, qtyMaxCondition);
-    const matchRate = rateNum === null
-      ? matchesRange(0, rateMin, rateMax, rateMinCondition, rateMaxCondition)
-      : matchesRange(rateNum, rateMin, rateMax, rateMinCondition, rateMaxCondition);
-    const matchPrice = matchesRange(priceNum, priceMin, priceMax, priceMinCondition, priceMaxCondition);
-
-    if (!matchQty || !matchRate || !matchPrice) continue;
+    if (!ruleMatchesSale(rule, { qty, rateNum, priceNum, packageType })) continue;
 
     const flat = rule.flat !== undefined && rule.flat !== null ? Number(rule.flat) : 0;
     const pct = rule.percent_of_price !== undefined && rule.percent_of_price !== null ? Number(rule.percent_of_price) : 0;
-    const amount = (Number.isFinite(flat) ? flat : 0) + (Number.isFinite(pct) ? priceNum * pct : 0);
+    const targetPct = rule.target_percent !== undefined && rule.target_percent !== null
+      ? Number(rule.target_percent)
+      : pct;
+    const pctOfTarget = rule.percent_of_target !== undefined && rule.percent_of_target !== null
+      ? Number(rule.percent_of_target)
+      : 0;
+    const targetAmt = priceNum * (Number.isFinite(targetPct) ? targetPct : 0);
+    const amount = (Number.isFinite(flat) ? flat : 0)
+      + (Number.isFinite(pct) ? priceNum * pct : 0)
+      + (Number.isFinite(pctOfTarget) ? targetAmt * pctOfTarget : 0);
 
     if (String(rule.package_type || '').toLowerCase() === 'renew') {
       explicitRenewApplied = true;
@@ -234,14 +270,9 @@ export const calculateIncentiveFromRules = ({
 };
 
 /**
- * Get applicable incentive rule percentage for a given transaction.
- * SINGLE SOURCE OF TRUTH for calculating sales contribution.
- *
- * Rules:
- *  - Matches product and rule based on quantity, rate, price
- *  - Converts decimal rate (0.05) to percentage (5)
- *  - Applies renewal_multiplier if packageType === 'renew'
- *  - Never invents a default percentage if none configured
+ * Get applicable incentive/target rule percentage for a given transaction.
+ * Prefers `target_percent` if configured on the matched rule (e.g. Recharge 20% target split),
+ * otherwise falls back to `percent_of_price` or company default.
  */
 export const getApplicableRulePercentage = ({
   config,
@@ -270,58 +301,40 @@ export const getApplicableRulePercentage = ({
         .slice()
         .sort((a, b) => Number(a?.priority || 0) - Number(b?.priority || 0));
 
-      // 1. Try matching rule by bounds
+      // 1. Try matching rule by bounds (prefer target_percent over percent_of_price)
       for (const rule of rules) {
-        if (rule.package_type && rule.package_type !== 'all') {
-          if (String(rule.package_type).toLowerCase() !== String(packageType || 'new').toLowerCase()) {
-            continue;
+        if (!ruleMatchesSale(rule, { qty, rateNum, priceNum, packageType })) continue;
+        const chosenPct = rule.target_percent !== undefined && rule.target_percent !== null && rule.target_percent !== ''
+          ? rule.target_percent
+          : rule.percent_of_price;
+        if (chosenPct !== undefined && chosenPct !== null && chosenPct !== '') {
+          rawPercentage = Number(chosenPct);
+          if (String(rule.package_type || '').toLowerCase() === 'renew') {
+            matchedExplicitRenew = true;
           }
-        }
-
-        const qtyMin = getNumericBound(rule, ['min_qty', 'min_order']);
-        const qtyMax = getNumericBound(rule, ['max_qty', 'max_order']);
-        const rateMin = getNumericBound(rule, ['min_rate']);
-        const rateMax = getNumericBound(rule, ['max_rate']);
-        const priceMin = getNumericBound(rule, ['min_price']);
-        const priceMax = getNumericBound(rule, ['max_price']);
-
-        const qtyMinCondition = getCondition(rule, ['min_qty_condition', 'min_order_condition', 'min_condition'], '>=');
-        const qtyMaxCondition = getCondition(rule, ['max_qty_condition', 'max_order_condition', 'max_condition'], '<=');
-        const rateMinCondition = getCondition(rule, ['min_rate_condition', 'min_condition'], '>=');
-        const rateMaxCondition = getCondition(rule, ['max_rate_condition', 'max_condition'], '<=');
-        const priceMinCondition = getCondition(rule, ['min_price_condition', 'min_condition'], '>=');
-        const priceMaxCondition = getCondition(rule, ['max_price_condition', 'max_condition'], '<=');
-
-        const matchQty = matchesRange(qty, qtyMin, qtyMax, qtyMinCondition, qtyMaxCondition);
-        const matchRate = rateNum === null
-          ? matchesRange(0, rateMin, rateMax, rateMinCondition, rateMaxCondition)
-          : matchesRange(rateNum, rateMin, rateMax, rateMinCondition, rateMaxCondition);
-        const matchPrice = matchesRange(priceNum, priceMin, priceMax, priceMinCondition, priceMaxCondition);
-
-        if (matchQty && matchRate && matchPrice) {
-          if (rule.percent_of_price !== undefined && rule.percent_of_price !== null && rule.percent_of_price !== '') {
-            rawPercentage = Number(rule.percent_of_price);
-            if (String(rule.package_type || '').toLowerCase() === 'renew') {
-              matchedExplicitRenew = true;
-            }
-            break;
-          }
+          break;
         }
       }
 
-      // 2. If no exact match with percent_of_price, check if any rule for this product defines percent_of_price
+      // 2. If no exact match, check if any rule for this product defines target_percent or percent_of_price
       if (rawPercentage === null) {
         for (const rule of rules) {
-          if (rule.percent_of_price !== undefined && rule.percent_of_price !== null && rule.percent_of_price !== '') {
-            rawPercentage = Number(rule.percent_of_price);
+          const chosenPct = rule.target_percent !== undefined && rule.target_percent !== null && rule.target_percent !== ''
+            ? rule.target_percent
+            : rule.percent_of_price;
+          if (chosenPct !== undefined && chosenPct !== null && chosenPct !== '') {
+            rawPercentage = Number(chosenPct);
             break;
           }
         }
       }
 
       // 3. Check product-level percentage if present
-      if (rawPercentage === null && product.percent_of_price !== undefined && product.percent_of_price !== null) {
-        rawPercentage = Number(product.percent_of_price);
+      if (rawPercentage === null) {
+        const prodPct = product.target_percent ?? product.percent_of_price;
+        if (prodPct !== undefined && prodPct !== null) {
+          rawPercentage = Number(prodPct);
+        }
       }
     }
   }

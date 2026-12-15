@@ -62,6 +62,8 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
     max_price: null,
     flat: null,
     percent_of_price: null,
+    target_percent: null,
+    percent_of_target: null,
     priority: 0,
   });
   const [editingRuleIndex, setEditingRuleIndex] = useState(null);
@@ -178,6 +180,8 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
         max_price: null,
         flat: null,
         percent_of_price: null,
+        target_percent: null,
+        percent_of_target: null,
         priority: 0,
       });
       setEditingRuleIndex(null);
@@ -191,15 +195,20 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
     const rule = { ...ruleForm };
     // Convert strings to numbers
     Object.keys(rule).forEach((key) => {
-      if (['min_qty', 'max_qty', 'min_rate', 'max_rate', 'min_price', 'max_price', 'flat', 'percent_of_price', 'priority'].includes(key)) {
+      if (['min_qty', 'max_qty', 'min_rate', 'max_rate', 'min_price', 'max_price', 'flat', 'percent_of_price', 'target_percent', 'percent_of_target', 'priority'].includes(key)) {
         const val = rule[key];
-        rule[key] = val === '' || val === null ? null : Number(val);
+        rule[key] = val === '' || val === null || val === undefined ? null : Number(val);
       }
     });
 
     // Validate
-    if (rule.flat === null && rule.percent_of_price === null) {
-      alert('Rule must have either a flat amount or percent of price');
+    if (
+      rule.flat === null
+      && rule.percent_of_price === null
+      && rule.percent_of_target === null
+      && rule.target_percent === null
+    ) {
+      alert('Rule must have at least a flat amount, percent of sale price, target percent, or percent of target');
       return;
     }
 
@@ -250,16 +259,6 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
 
   const handleRuleFormChange = (field, value) => {
     setRuleForm((prev) => ({ ...prev, [field]: value }));
-  };
-
-  const nonZeroFlat = (flat) => {
-    if (flat === null || flat === undefined || flat === '') return '—';
-    return flat === 0 ? '₹0' : `₹${flat}`;
-  };
-
-  const nonZeroPercent = (pct) => {
-    if (pct === null || pct === undefined || pct === '') return '—';
-    return `${(pct * 100).toFixed(1)}%`;
   };
 
   // Helper to format range display as ≥min ≤max (inclusive)
@@ -409,6 +408,8 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
                           <TableCell>Price Range</TableCell>
                           <TableCell>Flat</TableCell>
                           <TableCell>% of Price</TableCell>
+                          <TableCell>Target %</TableCell>
+                          <TableCell>% of Target</TableCell>
                           <TableCell align="right">Actions</TableCell>
                         </TableRow>
                       </TableHead>
@@ -426,9 +427,15 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
                             <TableCell fontSize="small" title="Inclusive range: price ≥ min_price AND ≤ max_price">
                               {formatRangeLabel(rule.min_price, rule.max_price, false, true)}
                             </TableCell>
-                            <TableCell align="center">{rule.flat !== null ? `₹${rule.flat}` : '—'}</TableCell>
+                            <TableCell align="center">{rule.flat !== null && rule.flat !== undefined ? `₹${rule.flat}` : '—'}</TableCell>
                             <TableCell align="center">
-                              {rule.percent_of_price !== null ? `${(rule.percent_of_price * 100).toFixed(1)}%` : '—'}
+                              {rule.percent_of_price !== null && rule.percent_of_price !== undefined ? `${(rule.percent_of_price * 100).toFixed(1)}%` : '—'}
+                            </TableCell>
+                            <TableCell align="center">
+                              {rule.target_percent !== null && rule.target_percent !== undefined ? `${(rule.target_percent * 100).toFixed(1)}%` : '—'}
+                            </TableCell>
+                            <TableCell align="center">
+                              {rule.percent_of_target !== null && rule.percent_of_target !== undefined ? `${(rule.percent_of_target * 100).toFixed(1)}%` : '—'}
                             </TableCell>
                             <TableCell align="right">
                               <IconButton size="small" onClick={() => openRuleDialog(index)}>
@@ -581,8 +588,32 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
             />
 
             <Typography variant="subtitle2" sx={{ mt: 2, fontWeight: 600 }}>
-              Incentive (at least one required)
+              Target Contribution &amp; Incentive
             </Typography>
+
+            <TextField
+              label="Target Contribution (% of Sale Price)"
+              type="number"
+              value={ruleForm.target_percent == null ? '' : (ruleForm.target_percent * 100).toFixed(2).replace(/\.00$/, '')}
+              onChange={(e) =>
+                handleRuleFormChange('target_percent', e.target.value === '' ? null : Number(e.target.value) / 100)
+              }
+              fullWidth
+              inputProps={{ step: 0.1, min: 0, max: 100 }}
+              helperText="How much % of payment counts toward employee Target (e.g. 20% on 12,000 = ₹2,400)"
+            />
+
+            <TextField
+              label="Incentive (% of Target Contribution)"
+              type="number"
+              value={ruleForm.percent_of_target == null ? '' : (ruleForm.percent_of_target * 100).toFixed(2).replace(/\.00$/, '')}
+              onChange={(e) =>
+                handleRuleFormChange('percent_of_target', e.target.value === '' ? null : Number(e.target.value) / 100)
+              }
+              fullWidth
+              inputProps={{ step: 0.1, min: 0, max: 100 }}
+              helperText="Incentive % calculated on the Target Contribution above (e.g. 10% of Target)"
+            />
 
             <TextField
               label="Flat Amount (₹)"
@@ -596,13 +627,31 @@ export default function IncentiveRulesManager({ rulesText, onRulesChange }) {
             <TextField
               label="Percent of Sale Price (%)"
               type="number"
-              value={ruleForm.percent_of_price === null ? '' : (ruleForm.percent_of_price * 100).toFixed(2)}
+              value={ruleForm.percent_of_price == null ? '' : (ruleForm.percent_of_price * 100).toFixed(2).replace(/\.00$/, '')}
               onChange={(e) =>
                 handleRuleFormChange('percent_of_price', e.target.value === '' ? null : Number(e.target.value) / 100)
               }
               fullWidth
               inputProps={{ step: 0.1, min: 0, max: 100 }}
             />
+
+            {(() => {
+              const samplePrice = 12000;
+              const tPct = ruleForm.target_percent != null ? Number(ruleForm.target_percent) : Number(ruleForm.percent_of_price || 0);
+              const sampleTarget = Math.round(samplePrice * tPct * 100) / 100;
+              const sampleInc = Math.round((
+                Number(ruleForm.flat || 0)
+                + samplePrice * Number(ruleForm.percent_of_price || 0)
+                + sampleTarget * Number(ruleForm.percent_of_target || 0)
+              ) * 100) / 100;
+              return (
+                <Alert severity="info" sx={{ py: 0.75 }}>
+                  <strong>Sample on ₹12,000 Payment:</strong>{' '}
+                  Target Credit: <strong>₹{sampleTarget.toLocaleString('en-IN')}</strong> ({(tPct * 100).toFixed(1).replace(/\.0$/, '')}%)
+                  {' '}• Incentive: <strong>₹{sampleInc.toLocaleString('en-IN')}</strong>
+                </Alert>
+              );
+            })()}
 
             <TextField
               label="Priority (higher executes first)"

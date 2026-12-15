@@ -9,9 +9,14 @@ import incentivesRouter from '../src/routes/incentives.routes.js';
 import {
   calculateIncentiveForSale,
   calculateSalesContributionFromRules,
+  sumSalesContributionForSubmissions,
   syncIncentiveStatus,
   getPerformanceStatistics,
 } from '../src/services/financialCalculationService.js';
+import {
+  defaultIncentiveRulesConfigV1,
+  validateIncentiveRulesConfigV1,
+} from '../src/utils/incentive_rules.js';
 
 test('Incentive Calculation Rules: Admin configured percentage as single source of truth', () => {
   // Test case 1: 5% configured rate on 100,000 eligible sale
@@ -289,4 +294,82 @@ test('PUT /incentives/rules saves rules and recalculates current month incentive
     client.release();
     server.close();
   }
+});
+
+test('Recharge plans split Target Contribution (target_percent) separately from Incentive (flat / percent_of_target)', () => {
+  const defaultConfig = defaultIncentiveRulesConfigV1();
+  const validation = validateIncentiveRulesConfigV1(defaultConfig);
+  assert.equal(validation.ok, true, `Expected default config to be valid, got: ${validation.error}`);
+
+  for (const productName of ['WhatsApp Meta Recharge', 'RCS Recharge']) {
+    const smallTarget = calculateSalesContributionFromRules({
+      config: defaultConfig,
+      productName,
+      price: 4000,
+      packageType: 'new',
+    });
+    const smallIncentive = calculateIncentiveForSale({
+      config: defaultConfig,
+      productName,
+      price: 4000,
+      packageType: 'new',
+    });
+    assert.equal(smallTarget.rule_percentage, 20);
+    assert.equal(smallTarget.sales_contribution, 800);
+    assert.equal(smallIncentive, 100);
+
+    const largeTarget = calculateSalesContributionFromRules({
+      config: defaultConfig,
+      productName,
+      price: 12000,
+      packageType: 'new',
+    });
+    const largeIncentive = calculateIncentiveForSale({
+      config: defaultConfig,
+      productName,
+      price: 12000,
+      packageType: 'new',
+    });
+    assert.equal(largeTarget.rule_percentage, 20);
+    assert.equal(largeTarget.sales_contribution, 2400);
+    assert.equal(largeIncentive, 240);
+  }
+
+  const flatPlusTargetConfig = {
+    version: 1,
+    renewal_multiplier: 0.5,
+    products: [
+      {
+        name: 'WhatsApp Meta Recharge',
+        active: true,
+        rules: [
+          { mode: 'set', min_price: 5001, target_percent: 0.2, flat: 200 },
+        ],
+      },
+    ],
+  };
+  assert.equal(validateIncentiveRulesConfigV1(flatPlusTargetConfig).ok, true);
+  const customTarget = calculateSalesContributionFromRules({
+    config: flatPlusTargetConfig,
+    productName: 'WhatsApp Meta Recharge',
+    price: 12000,
+    packageType: 'new',
+  });
+  const customEval = calculateIncentiveForSale({
+    config: flatPlusTargetConfig,
+    productName: 'WhatsApp Meta Recharge',
+    price: 12000,
+    packageType: 'new',
+  });
+  assert.equal(customTarget.sales_contribution, 2400);
+  assert.equal(customEval, 200);
+
+  const summed = sumSalesContributionForSubmissions(
+    [
+      { product_name: 'WhatsApp Meta Recharge', price: 12000, package_type: 'new' },
+      { product_name: 'WhatsApp Meta Setup', price: 2000, package_type: 'new' },
+    ],
+    defaultConfig,
+  );
+  assert.equal(summed, 4400);
 });

@@ -406,21 +406,16 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
     const shift = await getShiftForWorkDate(employeeId, today, req.companyId);
     const totalHours = getNetHours(punchInTime, punchOutTime, shift);
 
-    // Check early leave (supports overnight shift end time)
+    // Check early leave in company timezone (supports overnight shift end time cleanly on UTC or local servers)
     let earlyLeaveMinutes = 0;
     if (shift && String(shift.shift_type || 'fixed') !== 'flexible') {
-      const [sh, sm] = shift.start_time.split(':');
-      const [eh, em] = shift.end_time.split(':');
-      const shiftStart = new Date(punchInTime);
-      shiftStart.setHours(parseInt(sh, 10), parseInt(sm, 10), 0, 0);
-      const shiftEnd = new Date(punchInTime);
-      shiftEnd.setHours(parseInt(eh, 10), parseInt(em, 10), 0, 0);
-      if (shiftEnd <= shiftStart) {
-        shiftEnd.setDate(shiftEnd.getDate() + 1);
+      const scheduledStart = combineDateTime(today, shift.start_time);
+      let scheduledEnd = combineDateTime(today, shift.end_time);
+      if (scheduledStart && scheduledEnd && scheduledEnd <= scheduledStart) {
+        scheduledEnd = new Date(scheduledEnd.getTime() + 24 * 60 * 60 * 1000);
       }
-
-      if (punchOutTime < shiftEnd) {
-        earlyLeaveMinutes = Math.floor((shiftEnd - punchOutTime) / 60000);
+      if (scheduledEnd && punchOutTime < scheduledEnd) {
+        earlyLeaveMinutes = Math.floor((scheduledEnd.getTime() - punchOutTime.getTime()) / 60000);
       }
     }
 
@@ -535,8 +530,8 @@ router.post('/punch-out', authenticate, tenantIsolation, enforceOfficePunchIpFor
               `Email: ${employeeProfile.email || 'N/A'}`,
               `Date: ${today}`,
               `Shift: ${shiftLabel}`,
-              `Punch In: ${punchInTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`,
-              `Punch Out: ${punchOutTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`,
+              `Punch In: ${punchInTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}`,
+              `Punch Out: ${punchOutTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}`,
               `Net Hours Worked: ${workedStr}`,
               `Early Exit Details: ${earlyMinsStr}`,
               `Marked Status: ${statusLabel}`,

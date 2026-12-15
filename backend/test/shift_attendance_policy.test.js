@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateNetWorkingHours,
+  evaluateEarlyLeavePolicy,
   evaluateEarlyPunchOutRequirement,
   resolveAttendanceStatusFromShift,
   shouldNotifyAdminOnEarlyPunchOut,
@@ -54,6 +55,22 @@ test('admin email alert triggers ONLY when employee actually left early (never o
   assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: false, earlyLeaveMinutes: 0, earlyEval: { action: 'none' }, earlyPunchOutReason: null }), false);
   assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: true, earlyLeaveMinutes: 120, earlyPunchOutReason: 'Emergency' }), false);
   assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: false, earlyLeaveMinutes: 10, earlyEval: { action: 'ignore' } }), false);
+  assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: false, earlyLeaveMinutes: 0, earlyEval: { action: 'none' } }), false);
   assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: false, earlyLeaveMinutes: 45, earlyEval: { action: 'none' } }), true);
   assert.equal(shouldNotifyAdminOnEarlyPunchOut({ isEarlyRelease: false, earlyLeaveMinutes: 0, earlyPunchOutReason: 'Doctor visit' }), true);
+
+  const onTimeEval = evaluateEarlyLeavePolicy({
+    earlyLeaveMinutes: 0,
+    policy: { early_leave_grace_minutes: 15, early_leave_half_day_minutes: 60 },
+  });
+  assert.equal(onTimeEval.action, 'none');
+  assert.equal(
+    shouldNotifyAdminOnEarlyPunchOut({
+      isEarlyRelease: false,
+      earlyLeaveMinutes: 0,
+      earlyEval: onTimeEval,
+      earlyPunchOutReason: null,
+    }),
+    false,
+  );
 });

@@ -18,6 +18,10 @@ import {
   calculateAllEmployeeDeductions,
 } from './deductionEngine.js';
 import { toPaise, fromPaise, roundMoney } from './statutoryService.js';
+import {
+  getCompanyIncentiveRules,
+  sumSalesContributionForSubmissions,
+} from './financialCalculationService.js';
 
 function resolveComponentValue(component, resolvedMap, context = {}) {
   const vars = { ...resolvedMap, ...context };
@@ -353,7 +357,7 @@ async function getTargetAchievementBonus(employeeId, companyId, periodStart, bas
     const cycleYear = new Date(periodStart).getFullYear();
 
     const salesRes = await query(
-      `SELECT COALESCE(SUM(price), 0) AS sales_total
+      `SELECT product_name, sms_quantity, rate, price, package_type
        FROM incentive_submissions
        WHERE employee_id = $1
          AND company_id  = $2
@@ -362,7 +366,8 @@ async function getTargetAchievementBonus(employeeId, companyId, periodStart, bas
          AND COALESCE(performance_year,  EXTRACT(YEAR  FROM submitted_at)::int) = $4::int`,
       [employeeId, companyId, cycleMonth, cycleYear],
     );
-    const salesTotal = Number(salesRes.rows[0]?.sales_total || 0);
+    const rulesConfig = await getCompanyIncentiveRules(companyId);
+    const salesTotal = sumSalesContributionForSubmissions(salesRes.rows, rulesConfig);
 
     const tierResult = await query(
       `SELECT min_sales_amount, target_total_salary

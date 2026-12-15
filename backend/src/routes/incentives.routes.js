@@ -7,6 +7,7 @@ import { uploadIncentiveFields } from '../middleware/incentive_uploads.js';
 import { sendEmail } from '../utils/email.js';
 import {
   calculateIncentiveFromRules,
+  calculateSalesContributionFromRules,
   defaultIncentiveRulesConfigV1,
   getActiveProductNamesFromRules,
   isProductActiveInRules,
@@ -17,6 +18,7 @@ import {
   getPerformanceHistory,
   syncIncentiveStatus,
   calculateIncentiveForSale,
+  sumSalesContributionForSubmissions,
 } from '../services/financialCalculationService.js';
 import { getHierarchicalClients } from '../services/clientAnalyticsService.js';
 
@@ -419,8 +421,17 @@ router.post(
         priceGross: price_gross,
       });
 
-      const { incentive } = await calculateCompanyIncentiveAmount({
+      const { config, incentive } = await calculateCompanyIncentiveAmount({
         companyId: req.companyId,
+        productName: product_name,
+        smsQuantity: sms_quantity ? Number(sms_quantity) : null,
+        rate: rate === '' || rate === null || rate === undefined ? null : Number(rate),
+        price: resolvedPricing.price,
+        packageType: package_type,
+      });
+
+      const targetEval = calculateSalesContributionFromRules({
+        config,
         productName: product_name,
         smsQuantity: sms_quantity ? Number(sms_quantity) : null,
         rate: rate === '' || rate === null || rate === undefined ? null : Number(rate),
@@ -430,6 +441,8 @@ router.post(
 
       return res.json({
         incentive_amount: Number(incentive || 0),
+        sales_contribution: Number(targetEval?.sales_contribution || 0),
+        target_percent: Number(targetEval?.rule_percentage || 0),
         price: resolvedPricing.price,
         price_gross: resolvedPricing.price_gross,
         gst_applied: resolvedPricing.gst_applied,
@@ -1421,8 +1434,8 @@ router.delete(
         );
         const totalIncentives = Number(totalResult.rows[0]?.total || 0);
 
-        const salesResult = await query(
-          `SELECT COALESCE(SUM(price), 0) AS total
+        const salesRes = await query(
+          `SELECT product_name, sms_quantity, rate, price, package_type
            FROM incentive_submissions
            WHERE employee_id = $1::int
              AND company_id = $2::int
@@ -1432,7 +1445,8 @@ router.delete(
              AND EXTRACT(YEAR FROM approved_at) = $4::int`,
           [employeeId, req.companyId, month, year],
         );
-        const salesTotal = Number(salesResult.rows[0]?.total || 0);
+        const rulesConfig = await getCompanyIncentiveRulesConfig(req.companyId);
+        const salesTotal = sumSalesContributionForSubmissions(salesRes.rows, rulesConfig);
 
         const payrollResult = await query(
           `SELECT id, basic_salary, total_allowances, total_deductions,
