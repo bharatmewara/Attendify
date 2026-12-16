@@ -26,6 +26,7 @@ import {
 } from '../src/services/deductionEngine.js';
 import payrollRouter from '../src/routes/payroll.routes.js';
 import { calculateEmployeePayroll, resolveTemplateComponentsForGross } from '../src/services/payrollEngine.js';
+import { getPerformanceStatistics } from '../src/services/financialCalculationService.js';
 import { pool } from '../src/db.js';
 import { config } from '../src/config.js';
 
@@ -610,4 +611,126 @@ test('Salary Assignment Auto-Division: Monthly Gross divides proportionally and 
   ], { grossSalary: 10000 });
   const sumPaise = evenSplit.reduce((s, c) => s + Math.round(c.amount * 100), 0);
   assert.equal(sumPaise, 1000000);
+});
+
+test('Target Completion & Target Bonus: Full Target Salary added on top of Base Salary only after reaching Monthly Target', async () => {
+  const client = await pool.connect();
+  const tag = Date.now();
+  let compId = null;
+  let userId = null;
+
+  try {
+    compId = (await client.query(
+      `INSERT INTO companies (company_name, company_code, email, is_active) VALUES ($1, $2, $3, true) RETURNING id`,
+      [`TargetBonus Co ${tag}`, `TB_${tag}`, `tb_${tag}@test.com`],
+    )).rows[0].id;
+    userId = (await client.query(
+      `INSERT INTO users (email, password_hash, role, company_id, is_active) VALUES ($1, 'hash', 'employee', $2, true) RETURNING id`,
+      [`tb_emp_${tag}@test.com`, compId],
+    )).rows[0].id;
+    const empId = (await client.query(
+      `INSERT INTO employees (company_id, user_id, first_name, last_name, employee_code, status, joining_date)
+       VALUES ($1, $2, 'Target', 'Achiever', $3, 'active', '2026-01-01') RETURNING id`,
+      [compId, userId, `TB_${tag}`],
+    )).rows[0].id;
+
+    await client.query(
+      `INSERT INTO payroll_settings (company_id, working_days_rule) VALUES ($1, 26)`,
+      [compId],
+    );
+
+    // Base Salary = 12,000
+    const basicComp = (await client.query(
+      `INSERT INTO salary_components (company_id, component_name, component_code, component_type, calculation_type, default_value, is_active)
+       VALUES ($1, 'Basic', 'BASIC', 'earning', 'fixed', 12000, true) RETURNING id`,
+      [compId],
+    )).rows[0].id;
+    const tplId = (await client.query(
+      `INSERT INTO salary_structure_templates (company_id, template_name, is_active)
+       VALUES ($1, 'Base 12k', true) RETURNING id`,
+      [compId],
+    )).rows[0].id;
+    await client.query(
+      `INSERT INTO salary_template_components (template_id, component_id, sort_order, is_active)
+       VALUES ($1, $2, 1, true)`,
+      [tplId, basicComp],
+    );
+    await client.query(
+      `INSERT INTO employee_salary_assignments (company_id, employee_id, template_id, effective_from, ctc, gross_salary, salary_status)
+       VALUES ($1, $2, $3, '2026-01-01', 144000, 12000, 'active')`,
+      [compId, empId, tplId],
+    );
+
+    // Tiers: >= 80,000 -> 11,000; >= 150,000 -> 15,000
+    await client.query(
+      `INSERT INTO company_sales_target_tiers (company_id, min_sales_amount, target_total_salary, is_active) VALUES
+       ($1, 80000, 11000, true),
+       ($1, 150000, 15000, true)`,
+      [compId],
+    );
+
+    // Approved sales = 150,000 (incentive 0 to isolate Base + Target Bonus; flat-rule product gives full 150,000 target credit)
+    await client.query(
+      `INSERT INTO incentive_submissions (
+         company_id, employee_id, client_name, product_name, price, incentive_amount, status,
+         submitted_at, approved_at, performance_month, performance_year
+       ) VALUES ($1, $2, 'Target Client', 'WhatsApp Meta Setup', 150000, 0, 'approved', '2026-12-10T10:00:00Z', '2026-12-10T12:00:00Z', 12, 2026)`,
+      [compId, empId],
+    );
+
+    // Case 1: Monthly Target = 200,000 -> 150,000 < 200,000 (not reached -> bonus MUST be 0)
+    await client.query(
+      `INSERT INTO employee_monthly_sales_targets (company_id, employee_id, month, year, target_sales_amount)
+       VALUES ($1, $2, 12, 2026, 200000)`,
+      [compId, empId],
+    );
+
+    const notReachedPayroll = await calculateEmployeePayroll({
+      employeeId: empId,
+      companyId: compId,
+      periodStart: '2026-12-01',
+      periodEnd: '2026-12-31',
+      workingDays: 26,
+    });
+    assert.equal(notReachedPayroll.success, true);
+    assert.equal(notReachedPayroll.bonus_total, 0);
+    assert.equal(notReachedPayroll.total_earnings, 12000);
+    assert.equal(notReachedPayroll.net_salary, 12000);
+
+    const notReachedPerf = await getPerformanceStatistics({ companyId: compId, employeeId: empId, month: 12, year: 2026 });
+    assert.equal(notReachedPerf.target_reached, false);
+    assert.equal(notReachedPerf.target_bonus, 0);
+    assert.equal(notReachedPerf.tier_applied, null);
+
+    // Case 2: Monthly Target = 100,000 -> 150,000 >= 100,000 (reached! Full tier Target Salary 15,000 added on top of 12,000 = 27,000)
+    await client.query(
+      `UPDATE employee_monthly_sales_targets SET target_sales_amount = 100000
+       WHERE company_id = $1 AND employee_id = $2 AND month = 12 AND year = 2026`,
+      [compId, empId],
+    );
+
+    const reachedPayroll = await calculateEmployeePayroll({
+      employeeId: empId,
+      companyId: compId,
+      periodStart: '2026-12-01',
+      periodEnd: '2026-12-31',
+      workingDays: 26,
+    });
+    assert.equal(reachedPayroll.success, true);
+    assert.equal(reachedPayroll.bonus_total, 15000);
+    assert.equal(reachedPayroll.total_earnings, 27000);
+    assert.equal(reachedPayroll.net_salary, 27000);
+    const bonusSnap = reachedPayroll.earnings_snapshot.find((e) => e.component_code === 'BONUS');
+    assert.equal(bonusSnap?.component_name, 'Target Achievement Bonus');
+    assert.equal(bonusSnap?.amount, 15000);
+
+    const reachedPerf = await getPerformanceStatistics({ companyId: compId, employeeId: empId, month: 12, year: 2026 });
+    assert.equal(reachedPerf.target_reached, true);
+    assert.equal(reachedPerf.target_bonus, 15000);
+    assert.equal(Number(reachedPerf.tier_applied?.target_total_salary), 15000);
+  } finally {
+    if (userId) await client.query('DELETE FROM users WHERE id = $1', [userId]).catch(() => {});
+    if (compId) await client.query('DELETE FROM companies WHERE id = $1', [compId]).catch(() => {});
+    client.release();
+  }
 });

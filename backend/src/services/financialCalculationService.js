@@ -24,6 +24,21 @@ import {
 
 export const roundMoney = (value) => Math.round(Number(value || 0) * 100) / 100;
 
+export function resolveEffectiveSubmissionSalesContribution(row, config) {
+  const { rule_percentage, sales_contribution } = calculateSalesContributionFromRules({
+    config,
+    productName: row.product_name,
+    smsQuantity: row.sms_quantity,
+    rate: row.rate,
+    price: row.price,
+    packageType: row.package_type,
+  });
+  return {
+    rule_percentage,
+    sales_contribution: rule_percentage > 0 ? roundMoney(sales_contribution) : roundMoney(row.price),
+  };
+}
+
 export {
   calculateSalesContributionFromRules,
   getApplicableRulePercentage,
@@ -159,14 +174,7 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
 
       if (row.id) {
         const emp = empMap.get(row.emp_id);
-        const { sales_contribution } = calculateSalesContributionFromRules({
-          config,
-          productName: row.product_name,
-          smsQuantity: row.sms_quantity,
-          rate: row.rate,
-          price: row.price,
-          packageType: row.package_type,
-        });
+        const { sales_contribution } = resolveEffectiveSubmissionSalesContribution(row, config);
 
         const netPrice = roundMoney(row.price);
         const grossPrice = roundMoney(row.price_gross || row.price);
@@ -277,14 +285,7 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
   const paymentGroups = new Map();
 
   const detailsWithContribution = detailsResult.rows.map((row) => {
-    const { rule_percentage, sales_contribution } = calculateSalesContributionFromRules({
-      config,
-      productName: row.product_name,
-      smsQuantity: row.sms_quantity,
-      rate: row.rate,
-      price: row.price,
-      packageType: row.package_type,
-    });
+    const { rule_percentage, sales_contribution } = resolveEffectiveSubmissionSalesContribution(row, config);
 
     const netPrice = roundMoney(row.price);
     const grossPrice = roundMoney(row.price_gross || row.price);
@@ -377,33 +378,20 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
     renew_count: renewCount,
   };
 
-  // Target and salary tiers
-  const targetResult = await query(
-    `SELECT target_sales_amount
-     FROM employee_monthly_sales_targets
-     WHERE company_id = $1::int
-       AND employee_id = $2::int
-       AND month = $3::int
-       AND year = $4::int`,
-    [companyId, employeeId, targetMonth, targetYear],
-  );
-  const target_sales_amount = targetResult.rows[0]?.target_sales_amount ?? null;
-  const targetSalesValue = target_sales_amount !== null && target_sales_amount !== undefined
-    ? Number(target_sales_amount)
+  // Target and salary tiers (target completion gates whether Target Salary bonus is unlocked)
+  const targetEval = await evaluateEmployeeTargetBonus({
+    companyId,
+    employeeId,
+    month: targetMonth,
+    year: targetYear,
+    salesTotal: salesContributionTotal,
+    rulesConfig: config,
+  });
+
+  const target_sales_amount = targetEval.assigned_target !== null
+    ? String(targetEval.assigned_target)
     : null;
-
-  const salesTotalNum = salesContributionTotal;
-
-  const tierResult = await query(
-    `SELECT min_sales_amount, target_total_salary
-     FROM company_sales_target_tiers
-     WHERE company_id = $1::int
-       AND is_active = TRUE
-       AND min_sales_amount <= $2::decimal(12,2)
-     ORDER BY min_sales_amount DESC
-     LIMIT 1`,
-    [companyId, salesTotalNum],
-  );
+  const targetSalesValue = targetEval.assigned_target;
 
   const tierAtTargetResult =
     targetSalesValue !== null && Number.isFinite(targetSalesValue)
@@ -431,7 +419,9 @@ export async function getPerformanceStatistics({ companyId, employeeId = null, m
     year: targetYear,
     employee: employeeResult.rows[0] || { id: employeeId },
     target_sales_amount,
-    tier_applied: tierResult.rows[0] || null,
+    target_reached: targetEval.target_reached,
+    target_bonus: targetEval.target_bonus,
+    tier_applied: targetEval.tier_applied,
     tier_at_target: tierAtTargetResult.rows[0] || null,
     summary,
     payment_breakdown,
@@ -498,14 +488,7 @@ export async function getPerformanceHistory({ companyId, employeeId, monthsBack 
       });
     }
     const group = groupsMap.get(key);
-    const { rule_percentage, sales_contribution } = calculateSalesContributionFromRules({
-      config,
-      productName: row.product_name,
-      smsQuantity: row.sms_quantity,
-      rate: row.rate,
-      price: row.price,
-      packageType: row.package_type,
-    });
+    const { rule_percentage, sales_contribution } = resolveEffectiveSubmissionSalesContribution(row, config);
 
     const netPrice = roundMoney(row.price);
     const grossPrice = roundMoney(row.price_gross || row.price);
@@ -653,17 +636,171 @@ export async function syncIncentiveStatus({
 export function sumSalesContributionForSubmissions(rows = [], rulesConfig = null) {
   let total = 0;
   for (const row of rows) {
-    const contrib = calculateSalesContributionFromRules({
-      config: rulesConfig,
-      productName: row.product_name,
-      smsQuantity: row.sms_quantity,
-      rate: row.rate,
-      price: row.price,
-      packageType: row.package_type,
-    });
-    total += contrib.rule_percentage > 0
-      ? Number(contrib.sales_contribution || 0)
-      : Number(row.price || 0);
+    total += resolveEffectiveSubmissionSalesContribution(row, rulesConfig).sales_contribution;
   }
   return roundMoney(total);
+}
+
+/**
+ * Evaluate employee monthly sales target completion and matching salary tier.
+ *
+ * Rules:
+ * 1. If the employee has an assigned Monthly Employee Sales Target (> 0), they
+ *    must reach it (`salesTotal >= assignedTarget`) to unlock any Target Bonus.
+ * 2. When reached (or if no monthly target is assigned), find the highest active
+ *    Salary Tier (`min_sales_amount <= salesTotal`).
+ * 3. Add the tier's full `target_total_salary` on top of Base Salary as the
+ *    Target Achievement Bonus.
+ */
+export async function evaluateEmployeeTargetBonus({
+  companyId,
+  employeeId,
+  month,
+  year,
+  salesTotal = null,
+  rulesConfig = null,
+  qFn = query,
+}) {
+  let effectiveSalesTotal = salesTotal;
+  if (effectiveSalesTotal === null || effectiveSalesTotal === undefined) {
+    const cfg = rulesConfig || await getCompanyIncentiveRules(companyId);
+    const salesRes = await qFn(
+      `SELECT product_name, sms_quantity, rate, price, package_type
+       FROM incentive_submissions
+       WHERE employee_id = $1::int
+         AND company_id  = $2::int
+         AND status      = 'approved'
+         AND COALESCE(performance_month, EXTRACT(MONTH FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) = $3::int
+         AND COALESCE(performance_year,  EXTRACT(YEAR  FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) = $4::int`,
+      [employeeId, companyId, month, year],
+    );
+    effectiveSalesTotal = sumSalesContributionForSubmissions(salesRes.rows, cfg);
+  }
+  const normalizedSalesTotal = roundMoney(effectiveSalesTotal);
+
+  const targetRes = await qFn(
+    `SELECT target_sales_amount
+     FROM employee_monthly_sales_targets
+     WHERE company_id = $1::int
+       AND employee_id = $2::int
+       AND month = $3::int
+       AND year = $4::int
+     LIMIT 1`,
+    [companyId, employeeId, month, year],
+  );
+  const rawAssignedTarget = targetRes.rows[0]?.target_sales_amount;
+  const assignedTarget = rawAssignedTarget !== null && rawAssignedTarget !== undefined
+    ? Number(rawAssignedTarget)
+    : null;
+  const hasAssignedTarget = assignedTarget !== null && Number.isFinite(assignedTarget) && assignedTarget > 0;
+  const targetReached = !hasAssignedTarget || normalizedSalesTotal >= assignedTarget;
+
+  let tierApplied = null;
+  if (targetReached) {
+    const tierRes = await qFn(
+      `SELECT min_sales_amount, target_total_salary
+       FROM company_sales_target_tiers
+       WHERE company_id = $1::int
+         AND is_active = TRUE
+         AND min_sales_amount <= $2::decimal(12,2)
+       ORDER BY min_sales_amount DESC
+       LIMIT 1`,
+      [companyId, normalizedSalesTotal],
+    );
+    tierApplied = tierRes.rows[0] || null;
+  }
+
+  const targetSalary = tierApplied ? roundMoney(Number(tierApplied.target_total_salary || 0)) : 0;
+  return {
+    sales_total: normalizedSalesTotal,
+    assigned_target: assignedTarget,
+    has_assigned_target: hasAssignedTarget,
+    target_reached: targetReached,
+    tier_applied: tierApplied,
+    target_salary: targetSalary,
+    target_bonus: targetSalary,
+  };
+}
+
+/**
+ * Keep unfinalized legacy `payroll_calculations` rows synchronized with approved
+ * incentives, target completion, and full Target Salary bonus.
+ */
+export async function syncLegacyPayrollTargetAndIncentives({
+  companyId,
+  employeeId,
+  month,
+  year,
+  rulesConfig = null,
+  qFn = query,
+}) {
+  const payrollRes = await qFn(
+    `SELECT id, basic_salary, total_allowances, total_deductions,
+            late_penalties, early_leave_penalties, working_days, present_days, status
+     FROM payroll_calculations
+     WHERE employee_id = $1::int
+       AND company_id = $2::int
+       AND month = $3::int
+       AND year = $4::int
+     LIMIT 1`,
+    [employeeId, companyId, month, year],
+  );
+  const payroll = payrollRes.rows[0];
+  if (!payroll) return null;
+  const statusLower = String(payroll.status || 'draft').trim().toLowerCase();
+  if (['approved', 'published', 'paid'].includes(statusLower)) return null;
+
+  const subsRes = await qFn(
+    `SELECT product_name, sms_quantity, rate, price, package_type, incentive_amount
+     FROM incentive_submissions
+     WHERE employee_id = $1::int
+       AND company_id = $2::int
+       AND status = 'approved'
+       AND COALESCE(performance_month, EXTRACT(MONTH FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) = $3::int
+       AND COALESCE(performance_year, EXTRACT(YEAR FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) = $4::int`,
+    [employeeId, companyId, month, year],
+  );
+  const totalIncentives = roundMoney(
+    subsRes.rows.reduce((sum, r) => sum + Number(r.incentive_amount || 0), 0),
+  );
+  const cfg = rulesConfig || await getCompanyIncentiveRules(companyId);
+  const salesTotal = sumSalesContributionForSubmissions(subsRes.rows, cfg);
+  const targetEval = await evaluateEmployeeTargetBonus({
+    companyId,
+    employeeId,
+    month,
+    year,
+    salesTotal,
+    rulesConfig: cfg,
+    qFn,
+  });
+
+  const basicSalary = Number(payroll.basic_salary || 0);
+  const workingDays = Number(payroll.working_days || 26);
+  const presentDays = Number(payroll.present_days || 0);
+  const earnedBasic = workingDays > 0 ? (basicSalary / workingDays) * presentDays : 0;
+  const targetBonus = targetEval.target_bonus;
+  const grossSalary = roundMoney(earnedBasic + targetBonus + Number(payroll.total_allowances || 0) + totalIncentives);
+  const netSalary = roundMoney(
+    grossSalary -
+    Number(payroll.total_deductions || 0) -
+    Number(payroll.late_penalties || 0) -
+    Number(payroll.early_leave_penalties || 0),
+  );
+
+  const updRes = await qFn(
+    `UPDATE payroll_calculations
+     SET incentives = $1::decimal(10,2),
+         sales_total = $2::decimal(12,2),
+         target_total_salary = $3::decimal(10,2),
+         extra_income = $4::decimal(10,2),
+         gross_salary = $5::decimal(10,2),
+         net_salary = $6::decimal(10,2),
+         processed_at = NOW()
+     WHERE id = $7::int
+       AND company_id = $8::int
+     RETURNING *`,
+    [totalIncentives, salesTotal, targetEval.target_salary, targetBonus, grossSalary, netSalary, payroll.id, companyId],
+  );
+  return updRes.rows[0] || null;
 }

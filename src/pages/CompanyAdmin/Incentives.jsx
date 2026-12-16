@@ -103,6 +103,9 @@ export default function IncentivesManagement() {
   const [rulesText, setRulesText] = useState('');
   const [rulesSource, setRulesSource] = useState('');
   const [rulesLoading, setRulesLoading] = useState(false);
+  const [applyToExisting, setApplyToExisting] = useState(false);
+  const [appliedFromDate, setAppliedFromDate] = useState('');
+  const [lastAppliedFromDate, setLastAppliedFromDate] = useState('');
 
   const loadQueue = async () => {
     try {
@@ -193,6 +196,7 @@ export default function IncentivesManagement() {
       setRulesLoading(true);
       const res = await apiRequest('/incentives/rules');
       setRulesSource(res?.source || '');
+      setLastAppliedFromDate(res?.applied_from_date || '');
       setRulesText(JSON.stringify(res?.config || {}, null, 2));
     } catch (error) {
       setMessage({ type: 'error', text: error.message });
@@ -204,9 +208,22 @@ export default function IncentivesManagement() {
   const saveIncentiveRules = async () => {
     try {
       const parsed = JSON.parse(rulesText || '{}');
-      await apiRequest('/incentives/rules', { method: 'PUT', body: { config: parsed } });
-      setMessage({ type: 'success', text: 'Incentive rules saved.' });
-      await loadIncentiveRules();
+      const payload = {
+        config: parsed,
+        apply_to_existing: applyToExisting,
+        applied_from_date: applyToExisting && appliedFromDate ? appliedFromDate : null,
+      };
+      const res = await apiRequest('/incentives/rules', { method: 'PUT', body: payload });
+      setMessage({
+        type: 'success',
+        text: res?.message || 'Incentive rules saved.',
+      });
+      await Promise.all([
+        loadIncentiveRules(),
+        loadQueue(),
+        loadEarnings(),
+        loadPerformance(),
+      ]);
     } catch (error) {
       setMessage({ type: 'error', text: `Rules save failed: ${error.message}` });
     }
@@ -896,6 +913,73 @@ export default function IncentivesManagement() {
                 </Button>
               </Stack>
             </Stack>
+
+            <Box
+              sx={{
+                mt: 2,
+                p: 2,
+                borderRadius: 2,
+                border: '1px solid',
+                borderColor: 'divider',
+                bgcolor: 'action.hover',
+              }}
+            >
+              <Stack
+                direction={{ xs: 'column', md: 'row' }}
+                spacing={2}
+                alignItems={{ xs: 'stretch', md: 'center' }}
+                justifyContent="space-between"
+              >
+                <FormControlLabel
+                  control={
+                    <Checkbox
+                      checked={applyToExisting}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setApplyToExisting(checked);
+                        if (!checked) setAppliedFromDate('');
+                      }}
+                    />
+                  }
+                  label={
+                    <Box>
+                      <Typography variant="body2" fontWeight={700}>
+                        Apply rule on all existing data
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        Recalculate already submitted &amp; approved incentives instead of current month only
+                      </Typography>
+                    </Box>
+                  }
+                />
+
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ xs: 'stretch', sm: 'center' }}>
+                  <TextField
+                    type="date"
+                    size="small"
+                    label="Applied On Date (From Date)"
+                    value={appliedFromDate}
+                    disabled={!applyToExisting}
+                    onChange={(e) => setAppliedFromDate(e.target.value)}
+                    InputLabelProps={{ shrink: true }}
+                    helperText={
+                      applyToExisting
+                        ? 'Apply to records from this date onward (leave blank for all dates)'
+                        : 'Enable checkbox to apply from a specific date'
+                    }
+                    sx={{ minWidth: { xs: '100%', sm: 290 } }}
+                  />
+                  {lastAppliedFromDate && (
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      color="info"
+                      label={`Last applied from: ${lastAppliedFromDate}`}
+                    />
+                  )}
+                </Stack>
+              </Stack>
+            </Box>
 
             <Box sx={{ mt: 2 }}>
               <IncentiveRulesManager rulesText={rulesText} onRulesChange={setRulesText} />

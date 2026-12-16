@@ -34,6 +34,7 @@ import { validateFormula } from '../services/formulaParser.js';
 import { writePayrollAudit, getRequestMeta } from '../utils/payrollAudit.js';
 import { evaluateSingleDeductionPolicy } from '../services/deductionEngine.js';
 import { STATE_PT_SLABS, validateStatutoryConfig, roundMoney } from '../services/statutoryService.js';
+import { evaluateEmployeeTargetBonus } from '../services/financialCalculationService.js';
 
 const router = express.Router();
 
@@ -2060,22 +2061,22 @@ router.post('/calculate', authenticate, authorize('company_admin', 'super_admin'
       );
       const incentives = Number(incResult.rows[0]?.total ?? 0) + Number(incentive_amount);
 
-      const tierResult = await query(
-        `SELECT min_sales_amount, target_total_salary FROM company_sales_target_tiers
-         WHERE company_id=$1 AND is_active=TRUE AND min_sales_amount <= $2
-         ORDER BY min_sales_amount DESC LIMIT 1`,
-        [req.companyId, 0],
-      );
-      const targetTotalSalary = Number(tierResult.rows[0]?.target_total_salary ?? 0);
-      const extraIncome       = Math.max(0, targetTotalSalary - basicSalary);
+      const targetEval = await evaluateEmployeeTargetBonus({
+        companyId: req.companyId,
+        employeeId: empId,
+        month,
+        year,
+      });
+      const salesTotal          = targetEval.sales_total;
+      const targetTotalSalary   = targetEval.target_salary;
+      const extraIncome         = targetEval.target_bonus;
 
-      const presentDays        = Number(att.present_days ?? 0) + unrecordedHolidays;
-      const latePenalties      = parseFloat(shift.late_penalty_per_minute) * parseInt(att.total_late_minutes || 0);
+      const presentDays         = Number(att.present_days ?? 0) + unrecordedHolidays;
+      const latePenalties       = parseFloat(shift.late_penalty_per_minute) * parseInt(att.total_late_minutes || 0);
       const earlyLeavePenalties = parseFloat(shift.early_leave_penalty_per_minute) * parseInt(att.total_early_leave_minutes || 0);
-      const proratedBasic      = (basicSalary / workingDays) * presentDays;
-      const proratedExtra      = (extraIncome  / workingDays) * presentDays;
-      const grossSalary        = proratedBasic + proratedExtra + totalAllowances + incentives;
-      const netSalary          = grossSalary - totalDeductions - latePenalties - earlyLeavePenalties;
+      const proratedBasic       = (basicSalary / workingDays) * presentDays;
+      const grossSalary         = proratedBasic + extraIncome + totalAllowances + incentives;
+      const netSalary           = grossSalary - totalDeductions - latePenalties - earlyLeavePenalties;
 
       const payrollResult = await query(
         `INSERT INTO payroll_calculations (
@@ -2095,7 +2096,7 @@ router.post('/calculate', authenticate, authorize('company_admin', 'super_admin'
            processed_by=EXCLUDED.processed_by, processed_at=NOW()
          RETURNING *`,
         [empId, req.companyId, month, year, basicSalary, totalAllowances, totalDeductions,
-         latePenalties, earlyLeavePenalties, 0, targetTotalSalary, extraIncome,
+         latePenalties, earlyLeavePenalties, salesTotal, targetTotalSalary, extraIncome,
          incentives, grossSalary, netSalary, workingDays,
          presentDays, att.absent_days, att.leave_days, req.user.id],
       );

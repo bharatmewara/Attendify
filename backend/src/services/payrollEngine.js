@@ -19,8 +19,7 @@ import {
 } from './deductionEngine.js';
 import { toPaise, fromPaise, roundMoney } from './statutoryService.js';
 import {
-  getCompanyIncentiveRules,
-  sumSalesContributionForSubmissions,
+  evaluateEmployeeTargetBonus,
 } from './financialCalculationService.js';
 
 function resolveComponentValue(component, resolvedMap, context = {}) {
@@ -351,40 +350,19 @@ async function getApprovedIncentives(employeeId, companyId, periodStart) {
   return Number(result.rows[0]?.total ?? 0);
 }
 
-async function getTargetAchievementBonus(employeeId, companyId, periodStart, baseSalary = 0) {
+async function getTargetAchievementBonus(employeeId, companyId, periodStart) {
   try {
-    const cycleMonth = new Date(periodStart).getMonth() + 1;
-    const cycleYear = new Date(periodStart).getFullYear();
+    const [yearStr, monthStr] = String(periodStart).slice(0, 10).split('-');
+    const cycleMonth = Number(monthStr) || (new Date(periodStart).getMonth() + 1);
+    const cycleYear = Number(yearStr) || new Date(periodStart).getFullYear();
 
-    const salesRes = await query(
-      `SELECT product_name, sms_quantity, rate, price, package_type
-       FROM incentive_submissions
-       WHERE employee_id = $1
-         AND company_id  = $2
-         AND status      = 'approved'
-         AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $3::int
-         AND COALESCE(performance_year,  EXTRACT(YEAR  FROM submitted_at)::int) = $4::int`,
-      [employeeId, companyId, cycleMonth, cycleYear],
-    );
-    const rulesConfig = await getCompanyIncentiveRules(companyId);
-    const salesTotal = sumSalesContributionForSubmissions(salesRes.rows, rulesConfig);
-
-    const tierResult = await query(
-      `SELECT min_sales_amount, target_total_salary
-       FROM company_sales_target_tiers
-       WHERE company_id = $1
-         AND is_active = TRUE
-         AND min_sales_amount <= $2
-       ORDER BY min_sales_amount DESC
-       LIMIT 1`,
-      [companyId, salesTotal],
-    );
-
-    if (tierResult.rows.length > 0) {
-      const targetTotalSalary = Number(tierResult.rows[0].target_total_salary || 0);
-      return Math.max(0, targetTotalSalary - baseSalary);
-    }
-    return 0;
+    const evalResult = await evaluateEmployeeTargetBonus({
+      companyId,
+      employeeId,
+      month: cycleMonth,
+      year: cycleYear,
+    });
+    return roundMoney(evalResult.target_bonus || 0);
   } catch (err) {
     console.warn('[payrollEngine] getTargetAchievementBonus error:', err.message);
     return 0;
@@ -693,7 +671,7 @@ export async function calculateEmployeePayroll({
     });
   }
 
-  const bonusTotal = await getTargetAchievementBonus(employeeId, companyId, periodStart, basicMonthly || grossSalary);
+  const bonusTotal = await getTargetAchievementBonus(employeeId, companyId, periodStart);
   const hasBonusComp = proratedEarnings.some((c) => c.component_code?.toLowerCase() === 'bonus' || c.component_name?.toLowerCase().includes('target achievement'));
   if (!hasBonusComp && bonusTotal > 0) {
     proratedEarnings.push({

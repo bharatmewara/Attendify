@@ -1,6 +1,6 @@
 import express from 'express';
 import path from 'path';
-import { query } from '../db.js';
+import { pool, query } from '../db.js';
 import { authenticate, authorize, requireCompanyContext, tenantIsolation } from '../middleware/auth.middleware.js';
 import { enforceOfficePunchIpForEmployee } from '../middleware/networkPolicy.js';
 import { uploadIncentiveFields } from '../middleware/incentive_uploads.js';
@@ -19,6 +19,8 @@ import {
   syncIncentiveStatus,
   calculateIncentiveForSale,
   sumSalesContributionForSubmissions,
+  evaluateEmployeeTargetBonus,
+  syncLegacyPayrollTargetAndIncentives,
 } from '../services/financialCalculationService.js';
 import { getHierarchicalClients } from '../services/clientAnalyticsService.js';
 
@@ -279,6 +281,20 @@ const calculateCompanyIncentiveAmount = async ({
   return { incentive: calculated, config };
 };
 
+const parseIsoDateOnly = (value) => {
+  if (value === undefined || value === null || String(value).trim() === '') return null;
+  const trimmed = String(value).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return undefined;
+  const [y, m, d] = trimmed.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return undefined;
+  }
+  return trimmed;
+};
+
+const roundMoney2 = (val) => Math.round(Number(val || 0) * 100) / 100;
+
 router.get(
   '/rules',
   authenticate,
@@ -286,9 +302,28 @@ router.get(
   requireCompanyContext,
   async (req, res) => {
     try {
-      const config = await getCompanyIncentiveRulesConfig(Number(req.companyId));
-      if (config) return res.json({ source: 'db', config });
-      return res.json({ source: 'default', config: defaultIncentiveRulesConfigV1() });
+      const result = await query(
+        `SELECT config, TO_CHAR(applied_from_date, 'YYYY-MM-DD') AS applied_from_date
+         FROM company_incentive_rules
+         WHERE company_id = $1::int
+           AND is_active = TRUE
+         ORDER BY updated_at DESC, id DESC
+         LIMIT 1`,
+        [Number(req.companyId)],
+      );
+      const row = result.rows[0];
+      if (row?.config) {
+        return res.json({
+          source: 'db',
+          config: row.config,
+          applied_from_date: row.applied_from_date || null,
+        });
+      }
+      return res.json({
+        source: 'default',
+        config: defaultIncentiveRulesConfigV1(),
+        applied_from_date: null,
+      });
     } catch (error) {
       return res.status(500).json({ message: error.message });
     }
@@ -302,6 +337,7 @@ router.put(
   tenantIsolation,
   requireCompanyContext,
   async (req, res) => {
+    let client = null;
     try {
       const config = req.body?.config;
       const validation = validateIncentiveRulesConfigV1(config);
@@ -309,34 +345,83 @@ router.put(
         return res.status(400).json({ message: validation.message || 'Invalid config.' });
       }
 
-      await query(
-        `INSERT INTO company_incentive_rules (company_id, config, is_active, created_at, updated_at)
-         VALUES ($1::int, $2::jsonb, TRUE, NOW(), NOW())
+      const applyToExisting = Boolean(req.body?.apply_to_existing);
+      const parsedFromDate = parseIsoDateOnly(req.body?.applied_from_date);
+      if (parsedFromDate === undefined) {
+        return res.status(400).json({ message: 'applied_from_date must be a valid YYYY-MM-DD date.' });
+      }
+
+      const shouldApplyFromDate = Boolean(parsedFromDate);
+      const shouldApplyAllExisting = applyToExisting && !shouldApplyFromDate;
+      const scope = shouldApplyFromDate
+        ? 'from_date'
+        : (shouldApplyAllExisting ? 'all_existing' : 'current_month');
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+
+      await client.query(
+        `INSERT INTO company_incentive_rules (company_id, config, is_active, applied_from_date, created_at, updated_at)
+         VALUES ($1::int, $2::jsonb, TRUE, $3::date, NOW(), NOW())
          ON CONFLICT (company_id)
          DO UPDATE SET
            config = EXCLUDED.config,
            is_active = TRUE,
+           applied_from_date = CASE
+             WHEN $4::boolean OR $3::date IS NOT NULL THEN EXCLUDED.applied_from_date
+             ELSE company_incentive_rules.applied_from_date
+           END,
            updated_at = NOW()`,
-        [req.companyId, JSON.stringify(config)],
+        [req.companyId, JSON.stringify(config), parsedFromDate, applyToExisting],
       );
 
-      // Recalculate current month's incentives according to the updated rules
-      const now = new Date();
-      const currentMonth = now.getMonth() + 1;
-      const currentYear = now.getFullYear();
+      let submissionsQuery;
+      let submissionsParams;
 
-      const currentSubmissions = await query(
-        `SELECT id, product_name, sms_quantity, rate, price, package_type, status
-         FROM incentive_submissions
-         WHERE company_id = $1::int
-           AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $2::int
-           AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $3::int
-           AND status NOT IN ('refunded', 'rejected')`,
-        [req.companyId, currentMonth, currentYear],
-      );
+      if (shouldApplyFromDate) {
+        submissionsQuery = `
+          SELECT id, employee_id, product_name, sms_quantity, rate, price, package_type, status,
+                 COALESCE(performance_month, EXTRACT(MONTH FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) AS perf_month,
+                 COALESCE(performance_year, EXTRACT(YEAR FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) AS perf_year
+          FROM incentive_submissions
+          WHERE company_id = $1::int
+            AND (submitted_at AT TIME ZONE 'Asia/Kolkata')::date >= $2::date
+            AND status NOT IN ('refunded', 'rejected')
+        `;
+        submissionsParams = [req.companyId, parsedFromDate];
+      } else if (shouldApplyAllExisting) {
+        submissionsQuery = `
+          SELECT id, employee_id, product_name, sms_quantity, rate, price, package_type, status,
+                 COALESCE(performance_month, EXTRACT(MONTH FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) AS perf_month,
+                 COALESCE(performance_year, EXTRACT(YEAR FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) AS perf_year
+          FROM incentive_submissions
+          WHERE company_id = $1::int
+            AND status NOT IN ('refunded', 'rejected')
+        `;
+        submissionsParams = [req.companyId];
+      } else {
+        const now = new Date();
+        const currentMonth = now.getMonth() + 1;
+        const currentYear = now.getFullYear();
+        submissionsQuery = `
+          SELECT id, employee_id, product_name, sms_quantity, rate, price, package_type, status,
+                 COALESCE(performance_month, EXTRACT(MONTH FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) AS perf_month,
+                 COALESCE(performance_year, EXTRACT(YEAR FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) AS perf_year
+          FROM incentive_submissions
+          WHERE company_id = $1::int
+            AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $2::int
+            AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $3::int
+            AND status NOT IN ('refunded', 'rejected')
+        `;
+        submissionsParams = [req.companyId, currentMonth, currentYear];
+      }
+
+      const matchingSubmissions = await client.query(submissionsQuery, submissionsParams);
 
       let updatedCount = 0;
-      for (const sub of currentSubmissions.rows) {
+      const affectedPeriods = new Map();
+
+      for (const sub of matchingSubmissions.rows) {
         const newIncentive = calculateIncentiveForSale({
           config,
           productName: sub.product_name,
@@ -346,31 +431,123 @@ router.put(
           packageType: sub.package_type,
         });
 
-        await query(
+        await client.query(
           `UPDATE incentive_submissions
            SET incentive_amount = $1
            WHERE id = $2::int`,
           [newIncentive, sub.id],
         );
         if (sub.status === 'approved') {
-          await query(
+          await client.query(
             `UPDATE incentive_earnings
              SET incentive_amount = $1
              WHERE submission_id = $2::int`,
             [newIncentive, sub.id],
           );
+          const empId = Number(sub.employee_id);
+          const m = Number(sub.perf_month);
+          const y = Number(sub.perf_year);
+          if (empId && m && y) {
+            affectedPeriods.set(`${empId}:${y}:${m}`, { employeeId: empId, month: m, year: y });
+          }
         }
         updatedCount++;
       }
 
+      // Sync draft / unfinalized payroll calculations without modifying finalized/locked payrolls
+      let payrollUpdatedCount = 0;
+      for (const { employeeId, month, year } of affectedPeriods.values()) {
+        const payrollRes = await client.query(
+          `SELECT id, incentives, COALESCE(extra_income, 0) AS extra_income, gross_salary, net_salary, status
+           FROM payroll_calculations
+           WHERE employee_id = $1::int
+             AND company_id = $2::int
+             AND month = $3::int
+             AND year = $4::int
+           LIMIT 1`,
+          [employeeId, req.companyId, month, year],
+        );
+        const payroll = payrollRes.rows[0];
+        if (!payroll) continue;
+        const statusLower = String(payroll.status || 'draft').trim().toLowerCase();
+        if (['approved', 'published', 'paid'].includes(statusLower)) continue;
+
+        const periodSubsRes = await client.query(
+          `SELECT product_name, sms_quantity, rate, price, package_type, incentive_amount
+           FROM incentive_submissions
+           WHERE employee_id = $1::int
+             AND company_id = $2::int
+             AND status = 'approved'
+             AND COALESCE(performance_month, EXTRACT(MONTH FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) = $3::int
+             AND COALESCE(performance_year, EXTRACT(YEAR FROM (submitted_at AT TIME ZONE 'Asia/Kolkata'))::int) = $4::int`,
+          [employeeId, req.companyId, month, year],
+        );
+        const newTotalIncentives = roundMoney2(
+          periodSubsRes.rows.reduce((sum, r) => sum + Number(r.incentive_amount || 0), 0),
+        );
+        const newSalesTotal = sumSalesContributionForSubmissions(periodSubsRes.rows, config);
+        const targetEval = await evaluateEmployeeTargetBonus({
+          companyId: req.companyId,
+          employeeId,
+          month,
+          year,
+          salesTotal: newSalesTotal,
+          rulesConfig: config,
+          qFn: (text, params) => client.query(text, params),
+        });
+        const newTargetBonus = targetEval.target_bonus;
+        const deltaTotal = roundMoney2(
+          (newTotalIncentives + newTargetBonus) -
+          (Number(payroll.incentives || 0) + Number(payroll.extra_income || 0)),
+        );
+
+        await client.query(
+          `UPDATE payroll_calculations
+           SET incentives = $1,
+               sales_total = $2,
+               target_total_salary = $3,
+               extra_income = $4,
+               gross_salary = $5,
+               net_salary = $6,
+               processed_at = NOW()
+           WHERE id = $7::int
+             AND company_id = $8::int`,
+          [
+            newTotalIncentives,
+            newSalesTotal,
+            targetEval.target_salary,
+            newTargetBonus,
+            roundMoney2(Number(payroll.gross_salary || 0) + deltaTotal),
+            roundMoney2(Number(payroll.net_salary || 0) + deltaTotal),
+            payroll.id,
+            req.companyId,
+          ],
+        );
+        payrollUpdatedCount++;
+      }
+
+      await client.query('COMMIT');
+
+      const scopeDescription = scope === 'from_date'
+        ? `from ${parsedFromDate}`
+        : (scope === 'all_existing' ? 'across all existing data' : 'for the current month');
+
       return res.json({
-        message: `Incentive rules saved successfully. Recalculated ${updatedCount} incentive records for the current month.`,
+        message: `Incentive rules saved successfully. Recalculated ${updatedCount} incentive record${updatedCount === 1 ? '' : 's'} ${scopeDescription}.`,
         updated_count: updatedCount,
+        payroll_updated_count: payrollUpdatedCount,
+        scope,
+        applied_from_date: parsedFromDate,
         config,
       });
     } catch (error) {
+      if (client) {
+        await client.query('ROLLBACK').catch(() => {});
+      }
       console.error('Incentive rules save failed', error);
       return res.status(500).json({ message: error.message });
+    } finally {
+      if (client) client.release();
     }
   },
 );
@@ -1421,85 +1598,12 @@ router.delete(
       );
 
       for (const { employeeId, year, month } of affectedMonths.values()) {
-        const totalResult = await query(
-          `SELECT COALESCE(SUM(incentive_amount), 0) AS total
-           FROM incentive_submissions
-           WHERE employee_id = $1::int
-             AND company_id = $2::int
-             AND status = 'approved'
-             AND approved_at IS NOT NULL
-             AND EXTRACT(MONTH FROM approved_at) = $3::int
-             AND EXTRACT(YEAR FROM approved_at) = $4::int`,
-          [employeeId, req.companyId, month, year],
-        );
-        const totalIncentives = Number(totalResult.rows[0]?.total || 0);
-
-        const salesRes = await query(
-          `SELECT product_name, sms_quantity, rate, price, package_type
-           FROM incentive_submissions
-           WHERE employee_id = $1::int
-             AND company_id = $2::int
-             AND status = 'approved'
-             AND approved_at IS NOT NULL
-             AND EXTRACT(MONTH FROM approved_at) = $3::int
-             AND EXTRACT(YEAR FROM approved_at) = $4::int`,
-          [employeeId, req.companyId, month, year],
-        );
-        const rulesConfig = await getCompanyIncentiveRulesConfig(req.companyId);
-        const salesTotal = sumSalesContributionForSubmissions(salesRes.rows, rulesConfig);
-
-        const payrollResult = await query(
-          `SELECT id, basic_salary, total_allowances, total_deductions,
-                  late_penalties, early_leave_penalties, working_days, present_days
-           FROM payroll_calculations
-           WHERE employee_id = $1::int
-             AND company_id = $2::int
-             AND month = $3::int
-             AND year = $4::int
-           LIMIT 1`,
-          [employeeId, req.companyId, month, year],
-        );
-        const payroll = payrollResult.rows[0];
-        if (!payroll) continue;
-
-        const tierResult = await query(
-          `SELECT target_total_salary
-           FROM company_sales_target_tiers
-           WHERE company_id = $1::int
-             AND is_active = TRUE
-             AND min_sales_amount <= $2
-           ORDER BY min_sales_amount DESC
-           LIMIT 1`,
-          [req.companyId, salesTotal],
-        );
-
-        const targetTotalSalary = Number(tierResult.rows[0]?.target_total_salary || 0);
-        const basicSalary = Number(payroll.basic_salary || 0);
-        const workingDays = Number(payroll.working_days || 26);
-        const presentDays = Number(payroll.present_days || 0);
-        const extraIncome = Math.max(0, targetTotalSalary - basicSalary);
-        const earnedBasic = (basicSalary / workingDays) * presentDays;
-        const earnedExtra = (extraIncome / workingDays) * presentDays;
-        const grossSalary = earnedBasic + earnedExtra + Number(payroll.total_allowances || 0) + totalIncentives;
-        const netSalary =
-          grossSalary -
-          Number(payroll.total_deductions || 0) -
-          Number(payroll.late_penalties || 0) -
-          Number(payroll.early_leave_penalties || 0);
-
-        await query(
-          `UPDATE payroll_calculations
-           SET incentives = $1,
-               sales_total = $2,
-               target_total_salary = $3,
-               extra_income = $4,
-               gross_salary = $5,
-               net_salary = $6,
-               processed_at = NOW()
-           WHERE id = $7::int
-             AND company_id = $8::int`,
-          [totalIncentives, salesTotal, targetTotalSalary, extraIncome, grossSalary, netSalary, payroll.id, req.companyId],
-        );
+        await syncLegacyPayrollTargetAndIncentives({
+          companyId: req.companyId,
+          employeeId,
+          month,
+          year,
+        });
       }
 
       return res.json({ message: `Deleted client ${clientKey} and updated payroll.` });
@@ -1661,76 +1765,12 @@ router.put(
           const month = Number(updated.performance_month || new Date(updated.submitted_at).getUTCMonth() + 1);
           const year = Number(updated.performance_year || new Date(updated.submitted_at).getUTCFullYear());
 
-          const totalResult = await query(
-            `SELECT COALESCE(SUM(incentive_amount), 0) AS total
-             FROM incentive_submissions
-             WHERE employee_id = $1
-               AND company_id = $2
-               AND status = 'approved'
-               AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $3
-               AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $4`,
-            [updated.employee_id, req.companyId, month, year],
-          );
-          const total = Number(totalResult.rows[0]?.total || 0);
-
-          const payrollResult = await query(
-            `SELECT id, basic_salary, total_allowances, total_deductions, late_penalties, early_leave_penalties, working_days, present_days
-             FROM payroll_calculations
-             WHERE employee_id = $1::int
-               AND company_id = $2::int
-               AND month = $3::int
-               AND year = $4::int
-             LIMIT 1`,
-            [updated.employee_id, req.companyId, month, year],
-          );
-
-          const payroll = payrollResult.rows[0];
-          if (payroll) {
-            const perfStats = await getPerformanceStatistics({
-              companyId: req.companyId,
-              employeeId: updated.employee_id,
-              month,
-              year,
-            });
-            const salesTotal = Number(perfStats?.summary?.sales_total || 0);
-
-            const tierResult = await query(
-              `SELECT min_sales_amount, target_total_salary
-               FROM company_sales_target_tiers
-               WHERE company_id = $1::int
-                 AND is_active = TRUE
-                 AND min_sales_amount <= $2::decimal(12,2)
-               ORDER BY min_sales_amount DESC
-               LIMIT 1`,
-              [req.companyId, salesTotal],
-            );
-
-            const targetTotalSalary = Number(tierResult.rows[0]?.target_total_salary || 0);
-            const basicSalary = Number(payroll.basic_salary || 0);
-            const workingDays = Number(payroll.working_days || 26);
-            const presentDays = Number(payroll.present_days || 0);
-
-            const extraIncome = Math.max(0, targetTotalSalary - basicSalary);
-            const earnedBasic = (basicSalary / workingDays) * presentDays;
-            const earnedExtra = (extraIncome / workingDays) * presentDays;
-
-            const grossSalary = earnedBasic + earnedExtra + Number(payroll.total_allowances || 0) + total;
-            const netSalary = grossSalary - Number(payroll.total_deductions || 0) - Number(payroll.late_penalties || 0) - Number(payroll.early_leave_penalties || 0);
-
-            await query(
-              `UPDATE payroll_calculations
-               SET incentives = $1::decimal(10,2),
-                   sales_total = $2::decimal(12,2),
-                   target_total_salary = $3::decimal(10,2),
-                   extra_income = $4::decimal(10,2),
-                   gross_salary = $5::decimal(10,2),
-                   net_salary = $6::decimal(10,2),
-                   processed_at = NOW()
-               WHERE id = $7::int
-                 AND company_id = $8::int`,
-              [total, salesTotal, targetTotalSalary, extraIncome, grossSalary, netSalary, payroll.id, req.companyId],
-            );
-          }
+          await syncLegacyPayrollTargetAndIncentives({
+            companyId: req.companyId,
+            employeeId: updated.employee_id,
+            month,
+            year,
+          });
         }
       } catch (syncError) {
         console.error('Incentive edit sync failed', syncError);
@@ -1784,76 +1824,12 @@ router.put(
         const perfYear = Number(updated.performance_year || (updated.submitted_at ? new Date(updated.submitted_at).getUTCFullYear() : null));
 
         if (perfMonth && perfYear) {
-          const totalResult = await query(
-            `SELECT COALESCE(SUM(incentive_amount), 0) AS total
-             FROM incentive_submissions
-             WHERE employee_id = $1
-               AND company_id = $2
-               AND status = 'approved'
-               AND COALESCE(performance_month, EXTRACT(MONTH FROM submitted_at)::int) = $3
-               AND COALESCE(performance_year, EXTRACT(YEAR FROM submitted_at)::int) = $4`,
-            [updated.employee_id, req.companyId, perfMonth, perfYear],
-          );
-          const total = Number(totalResult.rows[0]?.total || 0);
-
-          const payrollResult = await query(
-            `SELECT id, basic_salary, total_allowances, total_deductions, late_penalties, early_leave_penalties, working_days, present_days
-             FROM payroll_calculations
-             WHERE employee_id = $1::int
-               AND company_id = $2::int
-               AND month = $3::int
-               AND year = $4::int
-             LIMIT 1`,
-            [updated.employee_id, req.companyId, perfMonth, perfYear],
-          );
-
-          const payroll = payrollResult.rows[0];
-          if (payroll) {
-            const perfStats = await getPerformanceStatistics({
-              companyId: req.companyId,
-              employeeId: updated.employee_id,
-              month: perfMonth,
-              year: perfYear,
-            });
-            const salesTotal = Number(perfStats?.summary?.sales_total || 0);
-
-            const tierResult = await query(
-              `SELECT min_sales_amount, target_total_salary
-               FROM company_sales_target_tiers
-               WHERE company_id = $1::int
-                 AND is_active = TRUE
-                 AND min_sales_amount <= $2::decimal(12,2)
-               ORDER BY min_sales_amount DESC
-               LIMIT 1`,
-              [req.companyId, salesTotal],
-            );
-
-            const targetTotalSalary = Number(tierResult.rows[0]?.target_total_salary || 0);
-            const basicSalary = Number(payroll.basic_salary || 0);
-            const workingDays = Number(payroll.working_days || 26);
-            const presentDays = Number(payroll.present_days || 0);
-
-            const extraIncome = Math.max(0, targetTotalSalary - basicSalary);
-            const earnedBasic = (basicSalary / workingDays) * presentDays;
-            const earnedExtra = (extraIncome / workingDays) * presentDays;
-
-            const grossSalary = earnedBasic + earnedExtra + Number(payroll.total_allowances || 0) + total;
-            const netSalary = grossSalary - Number(payroll.total_deductions || 0) - Number(payroll.late_penalties || 0) - Number(payroll.early_leave_penalties || 0);
-
-            await query(
-              `UPDATE payroll_calculations
-               SET incentives = $1::decimal(10,2),
-                   sales_total = $2::decimal(12,2),
-                   target_total_salary = $3::decimal(10,2),
-                   extra_income = $4::decimal(10,2),
-                   gross_salary = $5::decimal(10,2),
-                   net_salary = $6::decimal(10,2),
-                   processed_at = NOW()
-               WHERE id = $7::int
-                 AND company_id = $8::int`,
-              [total, salesTotal, targetTotalSalary, extraIncome, grossSalary, netSalary, payroll.id, req.companyId],
-            );
-          }
+          await syncLegacyPayrollTargetAndIncentives({
+            companyId: req.companyId,
+            employeeId: updated.employee_id,
+            month: perfMonth,
+            year: perfYear,
+          });
         }
       } catch (syncError) {
         console.error('Payroll incentive sync failed', syncError);
